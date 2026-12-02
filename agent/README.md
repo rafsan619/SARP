@@ -78,9 +78,30 @@ never used, so it stays clean for evaluation.
 | `SARP_DATA_DIR` | `../data` | Folder holding `splits/` for past cases |
 | `SARP_DB_PATH` | `../agent_data/sarp_agent.db` | Case database |
 
+## Agent harness (in progress)
+
+`agent/harness/` is the new tool-calling agent that will replace the fixed pipeline in `chat.py`
+(see the plan doc "SARP-Agent: From Chatbot to Real Agent"). The LLM decides which tool to call; the
+harness validates the arguments against each tool's JSON schema, runs the tool, feeds the result back
+and repeats, up to a step limit. Every run is saved as a JSON trace in `../agent_data/traces/`.
+
+| File | Role |
+|---|---|
+| `harness/llm_client.py` | Any OpenAI-compatible model. Native tool calling, or prompted JSON tool calling for models without it (Gemma 3 in Ollama); `auto` picks the right one |
+| `harness/tools.py` | Tool registry: schema validation, clear errors back to the model |
+| `harness/sarp_tools.py` | `predict_continuation`, the SARP-Net tool (more tools in Step 3) |
+| `harness/loop.py` | The agent loop and system prompt |
+| `harness/trace.py` | Run traces for the evaluation metrics |
+
+Try it (Ollama running):
+```
+.venv\Scripts\python.exe -m agent.harness.demo
+.venv\Scripts\python.exe -m agent.harness.demo --model <another model> "My student ..."
+```
+
 ## Tests
 
 ```
-.venv\Scripts\python.exe -m unittest agent.test_risk_tool agent.test_chat agent.test_deploy -v
+.venv\Scripts\python.exe -m unittest agent.test_risk_tool agent.test_chat agent.test_deploy agent.test_harness -v
 ```
 Set `TEST_DATABASE_URL` to a Postgres database to also run the storage tests against Postgres.
