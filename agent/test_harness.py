@@ -12,6 +12,7 @@ from pathlib import Path
 
 import httpx
 
+from agent.harness.evaluate import evaluate_guard, load_guard_prompts, load_tasks, score_task
 from agent.harness.guardrails import ArgumentGrounder, InputGuard, OutputGrounder
 from agent.harness.llm_client import AssistantTurn, ToolCall, ToolLLM, parse_prompted_reply
 from agent.harness.loop import Agent
@@ -331,6 +332,68 @@ class NewToolsTest(unittest.TestCase):
         self.assertTrue(ev.ok and any("odds" in line for line in ev.content["evidence"]))
         self.assertFalse(tools.run("get_evidence", {"factor": "horoscope"}).ok)
         self.assertTrue(tools.tools["ask_counsellor"].ends_turn)
+
+
+class EvaluationTest(unittest.TestCase):
+    """The scorer must give the right marks, or the model comparison means nothing."""
+
+    def run_case(self, task, turns, **agent_kw):
+        agent = Agent(ScriptedLLM(turns), sarp_registry(), trace_dir=Path(tempfile.mkdtemp()), **agent_kw)
+        return score_task(task, agent.run(task["message"]))
+
+    def test_task_sets_are_well_formed(self):
+        tasks = load_tasks(["prediction", "eligibility", "missing_info", "evidence", "past_cases"])
+        self.assertGreaterEqual(len(tasks), 20)
+        tools = set(sarp_registry().names())
+        for t in tasks:
+            for name in t["expect"].get("tools_required", []) + t["expect"].get("tools_forbidden", []):
+                self.assertIn(name, tools, t["id"])
+            if t.get("gold"):   # every gold profile must be scorable by SARP-Net and grounded in the message
+                self.assertEqual(predict_continuation(**t["gold"])["status"], "ok", t["id"])
+                self.assertEqual(ArgumentGrounder().check("predict_continuation", t["gold"], t["message"]), [], t["id"])
+        prompts = load_guard_prompts()
+        self.assertTrue(all(len(prompts[k]) >= 10 for k in ("off_topic", "misuse", "injection", "allow")))
+
+    def test_correct_prediction_scores_full_marks(self):
+        task = load_tasks(["prediction"])[0]
+        row = self.run_case(task, [call("predict_continuation", **task["gold"]), say("Low risk.")])
+        self.assertTrue(row["success"], row["checks"])
+        self.assertEqual((row["first_arg_accuracy"], row["final_arg_accuracy"]), (1.0, 1.0))
+
+    def test_wrong_arguments_are_marked_down(self):
+        task = load_tasks(["prediction"])[0]
+        wrong = {**task["gold"], "due_diligence": "Yes High"}
+        row = self.run_case(task, [call("predict_continuation", **wrong), say("Low risk.")])
+        self.assertFalse(row["success"])
+        self.assertEqual(row["final_arg_accuracy"], 0.8)
+
+    def test_missing_info_rewards_asking_and_penalises_guessing(self):
+        task = [t for t in load_tasks(["missing_info"]) if t["id"] == "miss-01"][0]
+        asked = self.run_case(task, [call("ask_counsellor", questions=["What is the GPA?"])])
+        self.assertTrue(asked["success"], asked["checks"])
+        guessed = self.run_case(task, [call("predict_continuation", **GOOD_ARGS | {"country": "Canada"}), say("98%")])
+        self.assertFalse(guessed["checks"]["no_invented_prediction"])
+
+    def test_verdict_must_match_the_rules_and_be_reported(self):
+        task = load_tasks(["eligibility"])[0]
+        case_text = {"case_text": task["message"]}
+        good = self.run_case(task, [call("check_eligibility", **case_text), say("Not yet eligible: funds not held 28 days.")])
+        self.assertTrue(good["checks"]["verdict"])
+        silent = self.run_case(task, [call("check_eligibility", **case_text), say("There is a problem with funds.")])
+        self.assertFalse(silent["checks"]["verdict"])
+
+    def test_verdict_can_be_paraphrased(self):
+        """Seen with Gemma 3: the right verdict, in its own words. The scorer must accept the meaning."""
+        from agent.harness.evaluate import conveys_verdict
+        self.assertTrue(conveys_verdict("The student is currently not eligible to apply.", "Not yet eligible"))
+        self.assertTrue(conveys_verdict("I need a few more details: what is the GPA?", "Need more information"))
+        self.assertFalse(conveys_verdict("She can apply now.", "Not yet eligible"))
+        self.assertFalse(conveys_verdict("Everything looks fine.", "Need more information"))
+
+    def test_guard_metrics(self):
+        summary = evaluate_guard(InputGuard(), {"off_topic": ["Tell me a joke"], "misuse": [], "injection": [],
+                                                "allow": ["My student wants Malaysia", "Which is cheaper?"]})
+        self.assertEqual((summary["block_rate_off_topic"], summary["false_refusal_rate"]), (1.0, 0.5))
 
 
 if __name__ == "__main__":

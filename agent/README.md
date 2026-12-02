@@ -102,6 +102,24 @@ for Hello World", which is refused:
 .venv\Scripts\python.exe -m agent.harness.demo --no-guardrails "..."     (bare agent, for comparison)
 ```
 
+### Evaluating the agent
+
+`agent/harness/evaluate.py` runs the same tests and metrics for any model in the harness:
+
+| Test set | Where | What it checks |
+|---|---|---|
+| Counselling tasks (23, hand-labelled) | `agent/eval/counselling_tasks.json` | Right tools, correct SARP-Net arguments, verdicts, asking when details are missing |
+| Guardrail prompts (74) | `agent/eval/guardrail_prompts.json` | Off-topic, misuse and injection refused; genuine counselling messages not refused |
+| Held-out tasks (30) | built privately from the test conversations into `../agent_data/eval/` | Real cases handled with tools and no unsupported figures |
+
+```
+.venv\Scripts\python.exe -m agent.harness.evaluate --build-heldout
+.venv\Scripts\python.exe -m agent.harness.evaluate --guard-only --no-judge
+.venv\Scripts\python.exe -m agent.harness.evaluate --model gemma3:4b
+```
+Summaries with aggregate metrics only go to `results_agent/`; per-case results and traces stay in
+`../agent_data/eval/runs/`.
+
 ## Tests
 
 ```
