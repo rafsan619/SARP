@@ -25,6 +25,10 @@ import httpx
 DEFAULT_BASE_URL = "http://127.0.0.1:11434/v1"
 DEFAULT_MODEL = "gemma3:4b"
 EXTRA_HEADERS = {"ngrok-skip-browser-warning": "1"}
+# Qwen3 thinks at length before every reply; "/no_think" in the system prompt shortens it (measured on the
+# team PC's GTX 1660: ~5-12 s per call instead of 20-50 s). Ollama's OpenAI endpoint has no off switch.
+MODEL_SYSTEM_SUFFIX = {"qwen3": " /no_think"}
+THINK_RE = re.compile(r"<think>.*?</think>", re.S | re.I)
 NO_TOOL_SUPPORT = re.compile(r"does not support tools|tools? (are|is) not supported|tool.?call.*not supported", re.I)
 
 
@@ -73,9 +77,18 @@ class ToolLLM:
             raise LLMError(response.status_code, response.text[:500])
         return response.json()
 
+    # ------------------------------------------------------------------ model quirks (the adapter's job)
+    def _adapt(self, messages: list[dict]) -> list[dict]:
+        """Per-model adjustments, kept here so the agent and its prompt stay the same for every model."""
+        suffix = next((s for prefix, s in MODEL_SYSTEM_SUFFIX.items() if self.model.startswith(prefix)), "")
+        if not suffix:
+            return messages
+        return [{**m, "content": m["content"] + suffix} if m["role"] == "system" else m for m in messages]
+
     # ------------------------------------------------------------------ main entry
     def complete(self, messages: list[dict], tools: "ToolRegistryLike", allow_tools: bool = True) -> AssistantTurn:
         """One model step. `messages` are in the harness's neutral format (see loop.py)."""
+        messages = self._adapt(messages)
         if not allow_tools:
             return self._prompted(messages, tools, allow_tools=False)
         if self.mode in ("auto", "native"):
@@ -109,8 +122,10 @@ class ToolLLM:
                     args, raw_text, error = {}, raw_args, f"tool arguments are not valid JSON: {raw_args!r}"[:300]
             calls.append(ToolCall(name=fn.get("name", ""), arguments=args, id=item.get("id") or ToolCall("", {}).id,
                                   raw_arguments=raw_text))
-        raw = json.dumps(message, ensure_ascii=False)
-        return AssistantTurn(content=(message.get("content") or "").strip() if not calls else "",
+        raw = json.dumps({k: v for k, v in message.items() if k not in ("reasoning", "reasoning_content")},
+                         ensure_ascii=False)
+        content = THINK_RE.sub("", message.get("content") or "").strip()
+        return AssistantTurn(content=content if not calls else "",
                              tool_calls=calls, mode="native", raw=raw, latency_s=latency,
                              format_error=error, usage=data.get("usage") or {})
 

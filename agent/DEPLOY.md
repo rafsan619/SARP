@@ -7,7 +7,7 @@ sit behind it:
 |---|---|---|
 | Website, chat engine, SARP-Net model | Vercel, Mumbai region (`bom1`) | Closest region to Dhaka |
 | Cases, flags, feedback, past cases and counsellor examples | Neon Postgres (free, added from inside Vercel) | Vercel has no permanent disk |
-| AI replies (primary) | The team PC's RTX 3060, through a secure gateway and an ngrok link | Free, private, runs the fine-tuned model later |
+| AI replies (primary) | The team PC's GTX 1660 (6 GB), through a secure gateway and an ngrok link | Free, private, runs the fine-tuned model later |
 | AI replies (backup) | A free hosted open-model API (Groq or Google AI Studio) | Answers when the PC is off |
 
 If both AI options are down, counsellors still get a full structured answer built from the case rules and
