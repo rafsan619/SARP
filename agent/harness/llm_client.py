@@ -211,6 +211,15 @@ def _first_json_object(text: str) -> dict | None:
     return None
 
 
+def clean_final(text: str) -> str:
+    """Small models sometimes leak the JSON wrapper into the answer ('...plan.”} Please ... {'): cut it off."""
+    text = text.strip()
+    cut = re.search(r"[\"”]\s*\}", text)
+    if cut:
+        text = text[:cut.start()]
+    return text.rstrip(" {[\"”").strip()
+
+
 def parse_prompted_reply(text: str, allow_tools: bool = True) -> AssistantTurn:
     obj = _first_json_object(text)
     turn = AssistantTurn(content="", tool_calls=[], mode="prompted", raw=text, latency_s=0.0)
@@ -220,7 +229,7 @@ def parse_prompted_reply(text: str, allow_tools: bool = True) -> AssistantTurn:
         args = obj.get("arguments") if isinstance(obj.get("arguments"), dict) else {}
         turn.tool_calls = [ToolCall(name=obj["tool"], arguments=args)]
     elif isinstance(obj.get("final"), str):
-        turn.content = obj["final"].strip()
+        turn.content = clean_final(obj["final"])
     else:
         turn.format_error = "JSON has neither a 'tool' nor a 'final' key"
     return turn

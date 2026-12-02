@@ -19,7 +19,7 @@ DEFAULT_DIR = Path(os.environ.get("SARP_TRACE_DIR",
 @dataclass
 class Step:
     index: int
-    kind: str                     # "llm" | "tool" | "stop"
+    kind: str                     # "guard" | "llm" | "tool" | "stop"
     detail: dict
     at_s: float                   # seconds since the run started
 
@@ -39,6 +39,10 @@ class Trace:
     llm_calls: int = 0
     llm_seconds: float = 0.0
     mode: str | None = None
+    guard: dict | None = None       # input guardrail decision: category and who decided
+    grounding_blocks: int = 0       # tool calls blocked because an argument was not from the counsellor
+    output_ungrounded: int = 0      # figures in the first answer that no tool result supported
+    narrated_tool_calls: int = 0    # answers that described a tool call instead of making it
 
     def add(self, kind: str, **detail) -> None:
         self.steps.append(Step(len(self.steps) + 1, kind, detail, round(time.time() - self.started, 3)))
@@ -50,7 +54,9 @@ class Trace:
     def summary(self) -> dict:
         return {"run_id": self.run_id, "model": self.model, "mode": self.mode, "stop_reason": self.stop_reason,
                 "llm_calls": self.llm_calls, "tool_calls": self.tool_calls, "tool_errors": self.tool_errors,
-                "format_errors": self.format_errors, "tools_used": self.tools_used,
+                "format_errors": self.format_errors, "tools_used": self.tools_used, "guard": self.guard,
+                "grounding_blocks": self.grounding_blocks, "output_ungrounded": self.output_ungrounded,
+                "narrated_tool_calls": self.narrated_tool_calls,
                 "llm_seconds": round(self.llm_seconds, 2), "total_seconds": round(time.time() - self.started, 2)}
 
     def save(self, directory: Path | None = None) -> Path:

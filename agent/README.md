@@ -82,21 +82,24 @@ never used, so it stays clean for evaluation.
 
 `agent/harness/` is the new tool-calling agent that will replace the fixed pipeline in `chat.py`
 (see the plan doc "SARP-Agent: From Chatbot to Real Agent"). The LLM decides which tool to call; the
-harness validates the arguments against each tool's JSON schema, runs the tool, feeds the result back
-and repeats, up to a step limit. Every run is saved as a JSON trace in `../agent_data/traces/`.
+harness checks and runs it, feeds the result back and repeats, up to a step limit. Every run is saved as
+a JSON trace in `../agent_data/traces/`.
 
 | File | Role |
 |---|---|
 | `harness/llm_client.py` | Any OpenAI-compatible model. Native tool calling, or prompted JSON tool calling for models without it (Gemma 3 in Ollama); `auto` picks the right one |
 | `harness/tools.py` | Tool registry: schema validation, clear errors back to the model |
-| `harness/sarp_tools.py` | `predict_continuation`, the SARP-Net tool (more tools in Step 3) |
+| `harness/sarp_tools.py` | The tools: `predict_continuation` (SARP-Net), `check_eligibility` (case rules), `search_past_cases`, `get_evidence` (paper findings), `ask_counsellor` |
+| `harness/guardrails.py` | Input guard (off-topic, misuse, prompt injection, refused before the LLM), argument grounding (tool values must come from the counsellor), output grounding (figures must come from tool results) |
 | `harness/loop.py` | The agent loop and system prompt |
-| `harness/trace.py` | Run traces for the evaluation metrics |
+| `harness/trace.py` | Run traces with the counts the evaluation needs |
 
-Try it (Ollama running):
+Try it (Ollama running). Without a message it runs the acceptance tests, including "Give me the program
+for Hello World", which is refused:
 ```
 .venv\Scripts\python.exe -m agent.harness.demo
 .venv\Scripts\python.exe -m agent.harness.demo --model <another model> "My student ..."
+.venv\Scripts\python.exe -m agent.harness.demo --no-guardrails "..."     (bare agent, for comparison)
 ```
 
 ## Tests
