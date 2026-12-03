@@ -9,6 +9,7 @@ import json
 import os
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -43,9 +44,19 @@ class Trace:
     grounding_blocks: int = 0       # tool calls blocked because an argument was not from the counsellor
     output_ungrounded: int = 0      # figures in the first answer that no tool result supported
     narrated_tool_calls: int = 0    # answers that described a tool call instead of making it
+    listener: Callable[[str, dict], None] | None = field(default=None, repr=False)   # live view (the website)
 
     def add(self, kind: str, **detail) -> None:
         self.steps.append(Step(len(self.steps) + 1, kind, detail, round(time.time() - self.started, 3)))
+        self.notify(kind, **detail)
+
+    def notify(self, kind: str, **detail) -> None:
+        """Tell a live viewer about a step; a viewer that fails never stops the agent."""
+        if self.listener is not None:
+            try:
+                self.listener(kind, detail)
+            except Exception:
+                pass
 
     @property
     def tools_used(self) -> list[str]:

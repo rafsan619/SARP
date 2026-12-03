@@ -1,20 +1,25 @@
 """SARP-Agent counsellor assistant: one counsellor message in, a stream of events out.
 
 Each conversation is a student case. For every message the engine
- 1. reads case details from the counsellor's text (agent/casebook.py on top of agent/extract.py);
- 2. assesses the case: eligibility verdict, problems found, missing information;
- 3. scores the student with SARP-Net (continuation probability, SHAP drivers and project evidence);
- 4. finds similar past cases from the agency's recorded conversations;
- 5. answers: the language model writes the reply from all of the above; if no model is reachable, a
-    structured answer is built from the case rules and past cases, so the counsellor is never left
-    without help.
+ 1. runs the input guardrail: off-topic requests ("give me a Hello World program"), document fraud and
+    prompt injection get a fixed refusal and never reach the model;
+ 2. updates the case sheet from the counsellor's text (agent/casebook.py) so the counsellor sees and can
+    edit what was understood;
+ 3. hands the message to the agent (agent/harness/): the model chooses tools (eligibility rules, SARP-Net,
+    past cases, project evidence, or a question back to the counsellor), the harness checks every tool
+    argument against what the counsellor said, runs the tools, and checks the figures in the final answer.
+    Each tool step is streamed to the page as it happens;
+ 4. if no model is reachable, builds a structured answer from the case rules and past cases, so the
+    counsellor is never left without help.
 
-Events yielded: meta, case, token, notice, chips, done.
+Events yielded: meta, guard, case, step, token, notice, chips, done.
 """
 from __future__ import annotations
 
 import logging
+import queue
 import re
+import threading
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -22,7 +27,9 @@ from dataclasses import dataclass
 from agent import prompts as P
 from agent.cases import CaseLibrary
 from agent.casebook import BANK_STATES, ENGLISH_TESTS, ISSUES, LEVELS, assess, guidance, read_case
-from agent.extract import detect_intent
+from agent.harness.guardrails import InputGuard
+from agent.harness.loop import NO_ANSWER
+from agent.harness.web import AgentService, step_event
 from agent.language import LANGUAGES, detect_language
 from agent.llm import LLMRouter
 from agent.retriever import Retriever
@@ -30,6 +37,12 @@ from agent.risk_tool import COUNTRY_ALIASES, COURSE_ALIASES, INSTITUTION_ALIASES
 from agent.store import Store
 
 log = logging.getLogger("sarp.chat")
+GUARD_LABELS = {"off_topic": "Out of scope: refused by the input guardrail",
+                "misuse": "Document fraud: refused by the input guardrail",
+                "injection": "Instruction change: refused by the input guardrail"}
+# Case-sheet fields shown on another row of the sheet (budget amount is shown in the budget row, ...).
+SHEET_ROW = {"budget_amount": "budget_band", "bank_days": "bank_status", "english_score": "english_test",
+             "gpa_scale": "gpa"}
 
 SARP_KEYS = ["gpa", "gpa_scale", "course", "country", "institution", "budget_amount", "budget_unit",
              "budget_band", "due_diligence", "intake"]
@@ -45,13 +58,13 @@ FIELD_ISSUES = {"bank_status": ("bank_not_ready",), "bank_days": ("bank_not_read
 SARP_NEEDS = {"due_diligence": "research done by the student", "intake": "intake", "budget": "budget",
               "gpa": "latest result", "country": "destination"}
 DUE_DILIGENCE = ["No", "Yes Low", "Yes Medium", "Yes High"]
-# Money amounts in a model reply ("CAD 10,000", "£1,334", "20 lakh", "৳৫০,০০০")
-AMOUNT_RE = re.compile(r"(?:[$£€৳]|\b(?:CAD|AUD|NZD|USD|GBP|EUR|RM|MYR|BDT|Tk)\.?)\s?[\d০-৯][\d০-৯,.]*|"
-                       r"[\d০-৯][\d০-৯,.]*\s?(?:lakh|lac|crore|লাখ|কোটি|টাকা|taka|dollars?|pounds?|ডলার)", re.I)
-DIGITS_RE = re.compile(r"[\d০-৯][\d০-৯,.]*")
-BN_TO_ASCII = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
 # Small models sometimes slip into another script; Bengali and Latin are kept.
 FOREIGN_SCRIPT_RE = re.compile(r"[ऀ-ॿ਀-෿฀-๿぀-ヿ一-鿿가-힯]+")
+
+
+class AgentIncomplete(RuntimeError):
+    """The agent stopped without an answer the counsellor can use (its replies could not be read, or even
+    the last call without tools gave nothing); the case rules answer instead."""
 
 
 @dataclass
@@ -78,16 +91,21 @@ class ChatEngine:
 
     def __init__(self, store: Store | None = None, tool: RiskTool | None = None,
                  llm: LLMRouter | None = None, retriever: Retriever | None = None,
-                 library: CaseLibrary | None = None):
+                 library: CaseLibrary | None = None, agent: AgentService | None = None):
         self.store = store or Store()
         self.tool = tool or RiskTool()
         self.llm = llm or LLMRouter.from_env()
         self.retriever = retriever if retriever is not None else Retriever(store=self.store)
         self.library = library if library is not None else CaseLibrary(store=self.store)
+        if agent is None and hasattr(self.llm, "endpoints"):
+            agent = AgentService(self.llm, risk=self.tool, library=self.library)
+        self.agent = agent   # None: no model configured, answers come from the case rules
 
     # ------------------------------------------------------------------ status
     def status(self) -> dict:
         return {"mode": "ai" if self.llm.available() else "offline", "model": self.llm.model,
+                "agent": self.agent is not None,
+                "tools": self.agent.tools.names() if self.agent is not None else [],
                 "examples": len(self.retriever), "cases": len(self.library), "bdt_per_usd": self.tool.bdt_per_usd}
 
     def detailed_status(self) -> dict:
@@ -201,12 +219,21 @@ class ChatEngine:
         yield {"type": "meta", "conversation_id": cid, "title": conv["title"]}
 
         text = turn.text.strip()
+        earlier = [m for m in self.store.messages(cid) if m["content"].strip()]
         self.store.add_message(cid, "user", text, client_id=turn.client_id, client_ip=turn.client_ip)
         lang = turn.language if turn.language in LANGUAGES else (detect_language(text) or state.get("language") or "english")
         state["language"] = lang
         mode = "training" if turn.mode == "training" or text == P.FOLLOW_UPS["train"] else "case"
 
-        # Update the case from what the counsellor wrote.
+        # 1. Input guardrail: refused messages never reach the model and never change the case.
+        in_conversation = any(m["role"] == "user" for m in earlier)
+        decision = (self.agent.check_input(text, in_conversation) if self.agent is not None
+                    else InputGuard().check(text, in_conversation))
+        if not decision.allowed:
+            yield from self._refuse(conv, state, text, decision)
+            return
+
+        # 2. Update the case from what the counsellor wrote.
         updates, mentioned = read_case(text)
         profile = state["profile"]
         if "budget_band" in updates:
@@ -222,21 +249,35 @@ class ChatEngine:
         sheet = self._refresh(state, text)
         yield {"type": "case", "case": sheet}
 
-        intent = detect_intent(text)
+        # 3. The agent works the case (or the case rules answer when no model is reachable).
         message_id = self.store.add_message(cid, "assistant", "")
         out: list[str] = []
         chips = self._follow_ups(sheet, mode)
+        meta: dict = {"chips": chips}
         try:
-            if intent == "integrity":
-                yield from self._typewriter(P.INTEGRITY_REPLY, out)
-            elif intent == "greeting" and not updates and not mentioned:
-                yield from self._typewriter(P.GREETING_REPLY, out)
-            else:
-                yield from self._answer(cid, lang, mode, state, sheet, out)
+            yield from self._answer(cid, text, earlier, lang, mode, state, sheet, out, meta)
             if chips:
                 yield {"type": "chips", "chips": chips}
         finally:
-            self.store.update_message(message_id, "".join(out).strip(), {"chips": chips})
+            self.store.update_message(message_id, "".join(out).strip(), meta)
+            title = conv["title"] or make_title(text)
+            self.store.update_conversation(cid, title=title, state=state)
+        if not conv["title"]:
+            yield {"type": "meta", "conversation_id": cid, "title": title}
+        yield {"type": "done", "message_id": message_id, "agent": meta.get("agent")}
+
+    def _refuse(self, conv: dict, state: dict, text: str, decision) -> Iterator[dict]:
+        cid = conv["id"]
+        if decision.category in GUARD_LABELS:
+            yield {"type": "guard", "category": decision.category, "label": GUARD_LABELS[decision.category],
+                   "decided_by": decision.decided_by}
+        message_id = self.store.add_message(cid, "assistant", "")
+        out: list[str] = []
+        try:
+            yield from self._typewriter(decision.reply, out)
+        finally:
+            self.store.update_message(message_id, "".join(out).strip(),
+                                      {"guard": {"category": decision.category, "decided_by": decision.decided_by}})
             title = conv["title"] or make_title(text)
             self.store.update_conversation(cid, title=title, state=state)
         if not conv["title"]:
@@ -271,66 +312,77 @@ class ChatEngine:
             keys.append("train")
         return [{"label": P.FOLLOW_UPS[k], "kind": "suggest"} for k in keys[:4]]
 
-    def _case_context(self, sheet: dict) -> str:
-        known = "; ".join(f"{r['label']}: {r['value']}" for r in sheet["profile"] if r["value"]) or "nothing yet"
-        a = sheet["assessment"]
-        lines = [f"CASE SHEET\nKnown details: {known}.",
-                 f"Eligibility (rule-based): {a['verdict']}. {a['reason']}",
-                 "Checks: " + "; ".join(f"{c['area']}: {c['state']} ({c['note']})" for c in a["checks"])]
-        if a["missing"]:
-            lines.append("Missing information: " + ", ".join(a["missing"]))
-        for g in guidance([i["id"] for i in a["issues"]][:3]):
-            lines.append(f"\nCASE RULE: {g['title']} ({g['severity']}). {g['summary']}\n"
-                         f"Check: {'; '.join(g['check'])}\nAsk the student: {'; '.join(g['ask'])}\n"
-                         f"Documents: {'; '.join(g['documents'])}\nPathways: {'; '.join(g['pathways'])}\n"
-                         f"Tell the student: {g['tell']}")
-        r = sheet["risk"]
-        if r["status"] == "ok":
-            drivers = "; ".join(f"{d['label']} {d['direction']} ({' '.join(d['evidence'][:1])})" for d in r["drivers"])
-            lines.append(f"\nSARP-NET (agency model, 6,000 records): continuation probability {r['probability']:.0%}, "
-                         f"{r['tier']}. Main drivers: {drivers}")
-        else:
-            lines.append("\nSARP-NET: not scored yet; needs " + ", ".join(r["needs"]))
-        for c in sheet["similar"]:
-            lines.append(f"\nPAST CASE: {c['title']}\nWhat our counsellor advised: " + " | ".join(c["advice"][:2]))
-        return "\n".join(lines)
+    @staticmethod
+    def _agent_history(earlier: list[dict]) -> list[dict]:
+        """The conversation so far, for the agent; long earlier answers are shortened (a short memory is enough)."""
+        history = []
+        for m in earlier[-8:]:
+            content = m["content"]
+            if m["role"] == "assistant" and len(content) > 600:
+                content = content[:600].rsplit("\n", 1)[0] + "\n[earlier answer shortened]"
+            history.append({"role": m["role"], "content": content})
+        return history
 
-    def _answer(self, cid: str, lang: str, mode: str, state: dict, sheet: dict, out: list[str]) -> Iterator[dict]:
-        if self.llm.available():
-            history = [m for m in self.store.messages(cid) if m["content"].strip()]
-            answered = any(m["role"] == "assistant" for m in history)
-            # The full case template only for the first answer; later turns answer just the new question,
-            # otherwise the model repeats the whole assessment every time.
-            rules = P.TRAINING_RULES if mode == "training" else P.FOLLOW_UP_RULES if answered else P.CASE_RULES
-            system = "\n\n".join([P.COUNSELLOR_SYSTEM, rules.format(language=P.LANGUAGE_NAMES[lang]),
-                                  self._case_context(sheet)])
-            messages = [{"role": "system", "content": system}]
-            for m in history[-8:]:
-                content = m["content"]
-                if m["role"] == "assistant" and len(content) > 600:  # a short memory of earlier answers is enough
-                    content = content[:600].rsplit("\n", 1)[0] + "\n[earlier answer shortened]"
-                messages.append({"role": m["role"], "content": content})
+    def _run_agent(self, text: str, earlier: list[dict], lang: str, mode: str, state: dict,
+                   out: list[str], meta: dict) -> Iterator[dict]:
+        """Run the agent in a worker thread and stream its tool steps to the page while it works."""
+        message = text
+        if state.get("sheet_notes"):  # details the counsellor typed into the case sheet, not the chat
+            message += "\n\n(Case sheet details entered by the counsellor: " + "; ".join(state["sheet_notes"].values()) + ")"
+        events: queue.Queue = queue.Queue()
+        box: dict = {}
+
+        def work():
             try:
-                for chunk in self.llm.stream_chat(messages):
-                    chunk = FOREIGN_SCRIPT_RE.sub("", chunk)
-                    if not "".join(out).strip():
-                        chunk = chunk.lstrip(" !.,:;-–—\n")
-                    if chunk:
-                        out.append(chunk)
-                        yield {"type": "token", "text": chunk}
-                grounded = {d.translate(BN_TO_ASCII).replace(",", "") for d in DIGITS_RE.findall(system)}
-                stated = [DIGITS_RE.search(a).group(0) for a in AMOUNT_RE.findall("".join(out))]
-                if any(s.translate(BN_TO_ASCII).replace(",", "").rstrip(".") not in grounded for s in stated):
-                    yield from self._typewriter("\n\n_Amounts change often: verify the current figure with the "
-                                                "university or the official visa page._", out)
+                box["result"] = self.agent.run(message, self._agent_history(earlier), P.LANGUAGE_NAMES[lang],
+                                               training=mode == "training",
+                                               listener=lambda kind, detail: events.put((kind, detail)))
+            except Exception as error:  # reported below, in the request's own thread
+                box["error"] = error
+            finally:
+                events.put(None)
+
+        threading.Thread(target=work, daemon=True).start()
+        steps: list[dict] = []
+        while (item := events.get()) is not None:
+            event = step_event(*item)
+            if event is None:
+                continue
+            if event["phase"] == "restart":
+                steps.clear()
+            elif event["phase"] == "end":
+                steps.append({k: event[k] for k in ("tool", "label", "ok", "note")})
+            yield event
+        if "error" in box:
+            raise box["error"]
+        result = box["result"]
+        if result.stop_reason == "format_errors" or result.answer.strip() in ("", NO_ANSWER):
+            raise AgentIncomplete(result.stop_reason)
+        answer = FOREIGN_SCRIPT_RE.sub("", result.answer).strip()
+        meta["steps"] = steps
+        meta["agent"] = {"stop": result.stop_reason, "model": result.trace.model, "mode": result.trace.mode,
+                         "llm_calls": result.trace.llm_calls, "tool_calls": result.trace.tool_calls,
+                         "seconds": result.trace.summary()["total_seconds"]}
+        yield from self._typewriter(answer, out)
+
+    def _answer(self, cid: str, text: str, earlier: list[dict], lang: str, mode: str, state: dict, sheet: dict,
+                out: list[str], meta: dict) -> Iterator[dict]:
+        notice, kind = "AI writing is offline right now; this answer comes from the case rules and past cases.", "offline"
+        if self.agent is not None and self.llm.available():
+            try:
+                yield from self._run_agent(text, earlier, lang, mode, state, out, meta)
                 return
             except Exception as error:
-                log.warning("AI reply failed: %s", error)
+                log.warning("Agent failed: %s: %s", type(error).__name__, error)
                 if out:
                     yield from self._typewriter("\n\n_(The AI reply was cut short. Please send the message again.)_", out)
                     return
-        yield {"type": "notice", "text": "AI writing is offline right now; this answer comes from the case rules "
-                                         "and past cases."}
+                yield {"type": "step", "phase": "restart"}   # clear the steps shown so far
+                meta.pop("steps", None)
+                if isinstance(error, AgentIncomplete) or getattr(error, "reachable", False):
+                    notice, kind = ("The AI model could not finish this request, so this answer comes from the case "
+                                    "rules and past cases. Rephrasing the question may help."), "incomplete"
+        yield {"type": "notice", "text": notice, "kind": kind}
         question = self.store.messages(cid)[-2]["content"] if len(self.store.messages(cid)) >= 2 else ""
         signature = f"{sheet['assessment']['verdict']}|{[i['id'] for i in sheet['assessment']['issues']]}|" \
                     f"{sorted((r['key'], r['value']) for r in sheet['profile'] if r['value'])}"
@@ -435,6 +487,20 @@ class ChatEngine:
         state["mentioned"] = sorted(set(state.get("mentioned", [])) - overridden)
         dismissed = set(state.get("dismissed", [])) | set(dismiss or [])
         state["dismissed"] = sorted(dismissed - set(restore or []))
+        # The agent reads the chat, so tell it about details typed into the sheet (in the sheet's own words,
+        # which the argument guardrail can then accept as the counsellor's).
+        rows = {r["key"]: r for r in self._profile_view(profile)}
+        notes = state.setdefault("sheet_notes", {})
+        for key in changes:
+            if key == "notes":
+                if profile.get("notes"):
+                    notes["notes"] = f"Counsellor notes: {profile['notes']}"
+                else:
+                    notes.pop("notes", None)
+                continue
+            row = rows.get(SHEET_ROW.get(key, key))
+            if row is not None:
+                notes[row["key"]] = f"{row['label']}: {row['value'] or 'not known'}"
         sheet = self._refresh(state)
         self.store.update_conversation(conversation_id, state=state)
         return sheet

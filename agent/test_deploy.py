@@ -173,7 +173,7 @@ class LLMTest(unittest.TestCase):
         engine = ChatEngine(store=Store(Path(tempfile.mkdtemp()) / "t.db"), tool=tool(), llm=router,
                             retriever=NoExamples(), library=FakeLibrary())
         engine.type_delay = 0
-        with self.assertLogs("sarp.llm", level="WARNING") as logs:
+        with self.assertLogs("sarp", level="WARNING") as logs:   # now reported by the agent (sarp.chat)
             events = list(engine.handle(Turn(client_id="drop-client", text=BANK_CASE)))
         self.assertEqual(calls["n"], 1)
         self.assertTrue(any("ConnectError" in line for line in logs.output))

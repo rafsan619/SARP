@@ -360,18 +360,48 @@ function addUserMessage(text) {
   el.thread.appendChild(node);
 }
 
-function addAssistantMessage({ id = null, content = "", feedback = 0, pending = false } = {}) {
+function addAssistantMessage({ id = null, content = "", feedback = 0, pending = false, steps = [], guard = null, agent = null } = {}) {
   document.querySelectorAll(".msg.assistant.latest").forEach((n) => n.classList.remove("latest"));
   const node = document.createElement("div");
   node.className = "msg assistant latest";
   node.innerHTML = `
     <svg class="avatar" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="var(--green)"/><path d="M7.5 16.2 24.5 8.6l-5.6 15.6-3.3-6.3-8.1-1.7Z" fill="var(--surface)"/><circle cx="24.6" cy="23.8" r="2.6" fill="var(--marigold)"/></svg>
-    <div class="msg-body"><div class="notices"></div><div class="content"></div><div class="extras"></div><div class="actions" hidden></div></div>`;
-  const msg = { node, id, raw: content, feedback, body: node.querySelector(".content"), extras: node.querySelector(".extras"), actions: node.querySelector(".actions") };
+    <div class="msg-body"><div class="notices"></div><div class="agent-steps"></div><div class="content"></div><div class="extras"></div><div class="actions" hidden></div></div>`;
+  const msg = { node, id, raw: content, feedback, body: node.querySelector(".content"), extras: node.querySelector(".extras"), actions: node.querySelector(".actions"), stepsBox: node.querySelector(".agent-steps") };
   if (pending) msg.body.innerHTML = '<span class="typing" aria-label="Thinking"><i></i><i></i><i></i></span>';
-  else { msg.body.innerHTML = markdown(content); renderActions(msg); }
+  else { msg.body.innerHTML = markdown(content); renderActions(msg); renderSteps(msg, steps, false, agent); }
+  if (guard && GUARD_LABELS[guard.category]) renderGuard(msg, GUARD_LABELS[guard.category]);
   el.thread.appendChild(node);
   return msg;
+}
+
+// ------------------------------------------------------------------ what the agent did
+const GUARD_LABELS = {
+  off_topic: "Out of scope: refused by the input guardrail",
+  misuse: "Document fraud: refused by the input guardrail",
+  injection: "Instruction change: refused by the input guardrail",
+};
+const SHIELD = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v5c0 4.5 3 8.3 7 9.5 4-1.2 7-5 7-9.5V6l-7-3Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>';
+
+function renderGuard(msg, label) {
+  msg.node.querySelector(".notices").innerHTML = `<p class="guard-badge">${SHIELD}<span>${esc(label)}</span></p>`;
+}
+
+function stepItems(steps) {
+  return steps.map((s) => `
+    <li class="step ${s.running ? "running" : s.ok ? "ok" : "warn"}">
+      <span class="step-dot" aria-hidden="true"></span>
+      <span class="step-text"><b>${esc(s.label)}</b>${s.note ? `<span>${esc(s.note)}</span>` : ""}</span>
+    </li>`).join("");
+}
+
+function renderSteps(msg, steps, live, agent = null) {
+  if (!steps?.length) { msg.stepsBox.innerHTML = ""; return; }
+  if (live) { msg.stepsBox.innerHTML = `<ol class="steps live" aria-live="polite">${stepItems(steps)}</ol>`; return; }
+  const tools = steps.filter((s) => s.tool !== "output_check").length;
+  const time = agent?.seconds ? ` · ${agent.seconds.toFixed(1)} s` : "";
+  msg.stepsBox.innerHTML = `<details class="steps"><summary>Agent used ${tools} tool${tools === 1 ? "" : "s"}${time}</summary>
+    <ol>${stepItems(steps)}</ol></details>`;
 }
 
 function renderActions(msg) {
@@ -450,7 +480,7 @@ async function send(text, modeOverride = null) {
   scrollToBottom(true);
   el.thread.setAttribute("aria-busy", "true");
   S.controller = new AbortController();
-  let chips = [], frame = 0, started = false, offline = false;
+  let chips = [], frame = 0, started = false, offline = false, steps = [], agentInfo = null;
   const paint = () => { frame = 0; msg.body.innerHTML = markdown(msg.raw); msg.body.classList.add("streaming"); scrollToBottom(); };
   try {
     await streamChat({
@@ -471,12 +501,25 @@ async function send(text, modeOverride = null) {
         msg.raw += data.text;
         if (!frame) frame = requestAnimationFrame(paint);
       } else if (type === "notice") {
-        offline = true;
+        if (data.kind !== "incomplete") offline = true;
         msg.node.querySelector(".notices").innerHTML = `<p class="notice">${esc(data.text)}</p>`;
+      } else if (type === "step") {
+        if (data.phase === "restart") steps = [];
+        else if (data.phase === "start") steps.push({ tool: data.tool, label: data.label, running: true });
+        else {
+          const open = steps.findLastIndex((s) => s.running && s.tool === data.tool);
+          const done = { tool: data.tool, label: data.label, ok: data.ok, note: data.note };
+          if (open >= 0) steps[open] = done; else steps.push(done);
+        }
+        renderSteps(msg, steps, true);
+        scrollToBottom();
+      } else if (type === "guard") {
+        renderGuard(msg, data.label);
       } else if (type === "chips") {
         chips = data.chips;
       } else if (type === "done") {
         msg.id = data.message_id;
+        agentInfo = data.agent || null;
         if (started) el.mode.hidden = !offline; // the pill follows what actually happened on this reply
       } else if (type === "error") {
         throw new Error(data.text);
@@ -495,6 +538,7 @@ async function send(text, modeOverride = null) {
     if (frame) cancelAnimationFrame(frame);
     msg.body.classList.remove("streaming");
     msg.body.innerHTML = msg.raw ? markdown(msg.raw) : "";
+    renderSteps(msg, steps.filter((s) => !s.running), false, agentInfo);
     renderActions(msg);
     renderChips(msg, chips);
     S.streaming = false; S.controller = null;
@@ -533,7 +577,7 @@ async function openCase(id) {
   let last = null;
   conv.messages.forEach((m) => {
     if (m.role === "user") addUserMessage(m.content);
-    else last = { msg: addAssistantMessage({ id: m.id, content: m.content, feedback: m.feedback }), chips: m.chips };
+    else last = { msg: addAssistantMessage({ id: m.id, content: m.content, feedback: m.feedback, steps: m.steps, guard: m.guard, agent: m.agent }), chips: m.chips };
   });
   if (last && conv.messages.at(-1)?.role === "assistant") renderChips(last.msg, last.chips);
   renderCase(conv.case);

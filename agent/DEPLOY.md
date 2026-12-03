@@ -92,6 +92,10 @@ Then **Promote to Production**. Set `VERCEL_ANALYZE_BUILD_OUTPUT=1` once to see 
   `SARP_RATE_IP_DAY` (0 turns one off).
 - **First message after idle** can take 5-15 seconds while Vercel loads the model and libraries.
   Opening the page already starts this warm-up.
+- **Agent replies** take about 10-25 seconds on the team PC, because every tool step is another model
+  call. After 75 seconds the agent stops calling tools and answers from what it has, so a reply always
+  finishes inside Vercel's 120-second limit (`vercel.json`). Tool steps are kept with each reply in the
+  database; JSON trace files are only written on the PC.
 
 ## Privacy
 - Case descriptions are stored in Neon. Only staff with the PIN can open the app. Counsellors should

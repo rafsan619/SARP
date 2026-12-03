@@ -143,6 +143,12 @@ class FlagIn(BaseModel):
     note: str | None = Field(default=None, max_length=500)
 
 
+def agent_meta(meta: dict | None) -> dict:
+    """What the agent did for one reply: its tool steps, the guardrail decision, and run statistics."""
+    meta = meta or {}
+    return {"steps": meta.get("steps", []), "guard": meta.get("guard"), "agent": meta.get("agent")}
+
+
 def _owned(conversation_id: str, client_id: str) -> dict:
     conv = engine().store.get_conversation(conversation_id)
     if conv is None or conv["client_id"] != client_id:
@@ -172,6 +178,7 @@ def get_conversation(conversation_id: str, client_id: str):
     eng = engine()
     conv = _owned(conversation_id, client_id)
     messages = [{"id": m["id"], "role": m["role"], "content": m["content"], "feedback": m["feedback"],
+                 **(agent_meta(m["meta"]) if m["role"] == "assistant" else {}),
                  "chips": m["meta"].get("chips", []) if m["role"] == "assistant" else []}
                 for m in eng.store.messages(conversation_id) if m["content"]]
     state = conv["state"] or {}
@@ -270,7 +277,8 @@ def team_detail(conversation_id: str):
         raise HTTPException(404, "Case not found")
     state = conv["state"] or {}
     messages = [{"id": m["id"], "role": m["role"], "content": m["content"], "feedback": m["feedback"],
-                 "created": m["created"]} for m in eng.store.messages(conversation_id) if m["content"]]
+                 "created": m["created"], **(agent_meta(m["meta"]) if m["role"] == "assistant" else {})}
+                for m in eng.store.messages(conversation_id) if m["content"]]
     return {"id": conv["id"], "title": conv["title"] or "New case", "updated": conv["updated"],
             "language": state.get("language"), "profile": state.get("profile", {}),
             "case": eng.case_sheet(state), "assessment": state.get("assessment"),

@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 from datetime import date
-from functools import lru_cache
 
 from agent.casebook import ISSUES, assess, guidance, read_case
 from agent.cases import CaseLibrary
@@ -19,10 +18,22 @@ from agent.risk_tool import DUE_DILIGENCE_ORDER, RiskTool
 BUDGET_BANDS = ["Below 10k", "10-15K", "16-20K"]
 
 
-@lru_cache(maxsize=1)
+_SHARED: dict = {}
+
+
+def use_shared(risk: RiskTool | None = None, library: CaseLibrary | None = None) -> None:
+    """Let the tools use objects the website already loaded (one SARP-Net in memory, same past-case source)."""
+    if risk is not None:
+        _SHARED["risk"] = risk
+    if library is not None:
+        _SHARED["library"] = library
+
+
 def risk_tool() -> RiskTool:
     """Loading the model, data and SHAP explainer takes a few seconds, so do it once."""
-    return RiskTool()
+    if "risk" not in _SHARED:
+        _SHARED["risk"] = RiskTool()
+    return _SHARED["risk"]
 
 
 PREDICT_SCHEMA = {
@@ -134,9 +145,10 @@ ELIGIBILITY_DESCRIPTION = (
 
 
 # ---------------------------------------------------------------------- search_past_cases
-@lru_cache(maxsize=1)
 def case_library() -> CaseLibrary:
-    return CaseLibrary()
+    if "library" not in _SHARED:
+        _SHARED["library"] = CaseLibrary()
+    return _SHARED["library"]
 
 
 def search_past_cases(situation: str, problem_types: list[str] | None = None) -> dict:
@@ -215,7 +227,8 @@ def ask_counsellor(questions: list[str], reason: str | None = None) -> dict:
 ASK_SCHEMA = {
     "type": "object", "additionalProperties": False,
     "properties": {
-        "questions": {"type": "array", "minItems": 1, "maxItems": 4, "items": {"type": "string", "minLength": 5},
+        # Up to 8: with a limit of 4, Gemma 3 kept rejecting its own longer lists instead of answering.
+        "questions": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "string", "minLength": 5},
                       "description": "The exact details you need from the counsellor"},
         "reason": {"type": "string", "description": "Why you need them, in one short sentence"},
     },

@@ -2,6 +2,18 @@
 
 import { esc, markdown } from "./markdown.js?v=20261120";
 
+const GUARDS = { off_topic: "Out of scope", misuse: "Document fraud", injection: "Instruction change" };
+
+/** What the agent did for one reply: the guardrail decision, or its tool steps (for review by seniors). */
+function agentTrail(m) {
+  if (m.guard && GUARDS[m.guard.category]) return `<p class="guard-badge"><span>Refused by the input guardrail: ${GUARDS[m.guard.category]}</span></p>`;
+  if (!m.steps?.length) return "";
+  const a = m.agent;
+  const facts = a ? ` · ${a.model}, ${a.llm_calls} model calls, ${a.seconds.toFixed(1)} s` : "";
+  return `<details class="steps"><summary>Agent used ${m.steps.filter((s) => s.tool !== "output_check").length} tools${esc(facts)}</summary><ol>${m.steps.map((s) => `
+    <li class="step ${s.ok ? "ok" : "warn"}"><span class="step-dot" aria-hidden="true"></span><span class="step-text"><b>${esc(s.label)}</b>${s.note ? `<span>${esc(s.note)}</span>` : ""}</span></li>`).join("")}</ol></details>`;
+}
+
 const $ = (id) => document.getElementById(id);
 const pct = (x) => `${(x * 100).toFixed(1)}%`;
 const when = (ts) => new Date(ts * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -127,7 +139,7 @@ async function loadDetail(id) {
         ${sheet.similar.length ? `<section class="panel"><h3>Similar past cases</h3>${sheet.similar.map((c) => `
           <details class="cs-case"><summary><span>${esc(c.title)}</span><em>${esc(c.match)}</em></summary><ul>${c.advice.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></details>`).join("")}</section>` : ""}
         <section class="panel transcript"><h3>Conversation</h3>${d.messages.map((m) => `
-          <div class="m ${m.role}"><div class="who">${m.role === "user" ? "Counsellor" : "SARP-Agent"}${m.feedback ? (m.feedback > 0 ? ", marked helpful" : ", marked not helpful") : ""}</div>${m.role === "user" ? esc(m.content) : `<div class="content">${markdown(m.content)}</div>`}</div>`).join("")}
+          <div class="m ${m.role}"><div class="who">${m.role === "user" ? "Counsellor" : "SARP-Agent"}${m.feedback ? (m.feedback > 0 ? ", marked helpful" : ", marked not helpful") : ""}</div>${m.role === "user" ? esc(m.content) : `${agentTrail(m)}<div class="content">${markdown(m.content)}</div>`}</div>`).join("")}
         </section>
       </div>
     </div></div>`;

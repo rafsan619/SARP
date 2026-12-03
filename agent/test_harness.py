@@ -96,6 +96,60 @@ class LoopTest(unittest.TestCase):
         self.assertEqual([s["kind"] for s in data["steps"]], ["llm", "tool", "llm", "stop"])
         self.assertEqual(data["tools_used"], ["add"])
 
+    def test_a_listener_sees_each_step_live(self):
+        """The website shows tool steps while the agent works; a broken listener must not stop the agent."""
+        seen = []
+        self.agent(ScriptedLLM([call("add", a=1, b=2), say("3")])).run("1+2", listener=lambda k, d: seen.append(k))
+        self.assertEqual(seen, ["llm", "tool_start", "tool", "llm", "stop"])
+        result = self.agent(ScriptedLLM([call("add", a=1, b=2), say("3")])).run("1+2", listener=lambda k, d: 1 / 0)
+        self.assertEqual(result.answer, "3")
+
+    def test_the_time_budget_stops_tool_steps_and_forces_an_answer(self):
+        llm = ScriptedLLM([call("add", a=1, b=1), say("2")])
+        result = self.agent(llm, time_budget_s=0).run("1+1")
+        self.assertEqual(result.stop_reason, "time_limit")
+        self.assertEqual([s["allow_tools"] for s in llm.seen], [False])
+
+    def test_a_repeat_limit_abort_is_an_unreadable_reply_not_an_outage(self):
+        """Ollama answers HTTP 500 'token repeat limit reached' when a reply loops: retry, don't fail the run."""
+        replies = [httpx.Response(500, json={"error": {"message": "prediction aborted, token repeat limit reached"}}),
+                   httpx.Response(200, json={"choices": [{"message": {"content": '{"final": "3"}'}}]})]
+        llm = ToolLLM("http://pc.test/v1", "gemma3:4b", "", mode="prompted",
+                      transport=httpx.MockTransport(lambda request: replies.pop(0)))
+        result = self.agent(llm).run("1+2")
+        self.assertEqual((result.answer, result.stop_reason, result.trace.format_errors), ("3", "answered", 1))
+
+    def test_a_final_answer_with_a_curly_closing_quote_is_read(self):
+        """Seen live: Gemma 3 closed with ”} and then repeated ”} until the token limit."""
+        turn = parse_prompted_reply('{"final": "Not yet eligible: wait for the bank statement.”}”}”}”}')
+        self.assertIsNone(turn.format_error)
+        self.assertEqual(turn.content, "Not yet eligible: wait for the bank statement.")
+        self.assertEqual(parse_prompted_reply("just text").format_error, "reply is not a JSON object")
+
+    def test_a_reply_that_only_describes_a_tool_call_is_not_an_answer(self):
+        narrated = AssistantTurn("I called add with the following arguments: {", [], "prompted", "", 0.01)
+        llm = ScriptedLLM([narrated, narrated, say("3")])
+        result = self.agent(llm).run("1+2")
+        self.assertEqual((result.stop_reason, result.answer), ("narrated", "3"))
+        self.assertFalse(llm.seen[-1]["allow_tools"])   # one last call without tools gives the answer
+        retry = llm.seen[1]["messages"][-1]["content"]
+        self.assertIn('{"tool": "add", "arguments": {...}}', retry)   # prompted mode: the exact shape is shown
+        # A real answer that happens to name a tool is still an answer.
+        fine = say("Not yet eligible: check_eligibility found the bank statement is under 28 days old.")
+        self.assertEqual(self.agent(ScriptedLLM([fine, fine])).run("x").stop_reason, "answered")
+
+    def test_step_events_for_the_page(self):
+        from agent.harness.web import step_event
+        start = step_event("tool_start", {"name": "predict_continuation"})
+        self.assertEqual((start["phase"], start["label"]), ("start", "Scoring continuation with SARP-Net"))
+        done = step_event("tool", {"name": "predict_continuation", "ok": True, "grounding_blocked": False,
+                                   "result": {"status": "ok", "continuation_probability": 0.72, "risk_tier": "Medium"}})
+        self.assertEqual(done["note"], "72% chance to continue (Medium)")
+        blocked = step_event("tool", {"name": "predict_continuation", "ok": False, "grounding_blocked": True})
+        self.assertFalse(blocked["ok"])
+        self.assertIn("guardrail", blocked["note"])
+        self.assertIsNone(step_event("llm", {}))
+
 
 class PromptedModeTest(unittest.TestCase):
     def test_reads_tool_calls_and_answers(self):

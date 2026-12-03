@@ -29,6 +29,12 @@ EXTRA_HEADERS = {"ngrok-skip-browser-warning": "1"}
 # team PC's GTX 1660: ~5-12 s per call instead of 20-50 s). Ollama's OpenAI endpoint has no off switch.
 MODEL_SYSTEM_SUFFIX = {"qwen3": " /no_think"}
 THINK_RE = re.compile(r"<think>.*?</think>", re.S | re.I)
+# Upper limit on one reply. Small models sometimes repeat a fragment until they hit the limit (seen: Gemma 3
+# writing ”}”}”}... for 25 s); the longest real answers in the evaluation are well under this.
+MAX_TOKENS = 1024
+# Ollama stops a reply that keeps repeating itself and returns HTTP 500. That is one bad reply, not a server
+# outage: the harness treats it like an unreadable reply and asks again.
+REPEAT_ABORT = re.compile(r"repeat limit|repetition", re.I)
 NO_TOOL_SUPPORT = re.compile(r"does not support tools|tools? (are|is) not supported|tool.?call.*not supported", re.I)
 
 
@@ -89,22 +95,30 @@ class ToolLLM:
     def complete(self, messages: list[dict], tools: "ToolRegistryLike", allow_tools: bool = True) -> AssistantTurn:
         """One model step. `messages` are in the harness's neutral format (see loop.py)."""
         messages = self._adapt(messages)
-        if not allow_tools:
-            return self._prompted(messages, tools, allow_tools=False)
-        if self.mode in ("auto", "native"):
-            try:
-                return self._native(messages, tools)
-            except LLMError as error:
-                if self.mode == "auto" and NO_TOOL_SUPPORT.search(error.body):
-                    self.mode = "prompted"          # remember for the rest of this client's life
-                else:
-                    raise
-        return self._prompted(messages, tools, allow_tools=True)
+        started = time.perf_counter()
+        try:
+            if not allow_tools:
+                return self._prompted(messages, tools, allow_tools=False)
+            if self.mode in ("auto", "native"):
+                try:
+                    return self._native(messages, tools)
+                except LLMError as error:
+                    if self.mode == "auto" and NO_TOOL_SUPPORT.search(error.body):
+                        self.mode = "prompted"          # remember for the rest of this client's life
+                    else:
+                        raise
+            return self._prompted(messages, tools, allow_tools=True)
+        except LLMError as error:
+            if error.status == 500 and REPEAT_ABORT.search(error.body):
+                return AssistantTurn("", [], "prompted" if self.mode == "prompted" else "native", error.body[:300],
+                                     time.perf_counter() - started,
+                                     format_error="the reply was stopped because it kept repeating itself")
+            raise
 
     # ------------------------------------------------------------------ native tool calling
     def _native(self, messages: list[dict], tools) -> AssistantTurn:
         payload = {"model": self.model, "messages": to_native_messages(messages), "tools": tools.native_specs(),
-                   "temperature": self.temperature, "stream": False}
+                   "temperature": self.temperature, "stream": False, "max_tokens": MAX_TOKENS}
         started = time.perf_counter()
         data = self._post(payload)
         latency = time.perf_counter() - started
@@ -132,7 +146,7 @@ class ToolLLM:
     # ------------------------------------------------------------------ prompted tool calling
     def _prompted(self, messages: list[dict], tools, allow_tools: bool) -> AssistantTurn:
         payload = {"model": self.model, "messages": to_prompted_messages(messages, tools, allow_tools),
-                   "temperature": self.temperature, "stream": False,
+                   "temperature": self.temperature, "stream": False, "max_tokens": MAX_TOKENS,
                    "response_format": {"type": "json_object"}}
         started = time.perf_counter()
         data = self._post(payload)
@@ -226,6 +240,9 @@ def _first_json_object(text: str) -> dict | None:
     return None
 
 
+BROKEN_FINAL_RE = re.compile(r'\s*(?:```(?:json)?\s*)?\{\s*"final"\s*:\s*"(.+?[\"”]\s*\})', re.S)
+
+
 def clean_final(text: str) -> str:
     """Small models sometimes leak the JSON wrapper into the answer ('...plan.”} Please ... {'): cut it off."""
     text = text.strip()
@@ -238,7 +255,10 @@ def clean_final(text: str) -> str:
 def parse_prompted_reply(text: str, allow_tools: bool = True) -> AssistantTurn:
     obj = _first_json_object(text)
     turn = AssistantTurn(content="", tool_calls=[], mode="prompted", raw=text, latency_s=0.0)
-    if obj is None:
+    if obj is None and (broken := BROKEN_FINAL_RE.match(text)) and clean_final(broken.group(1)):
+        # {"final": "...”} with a curly closing quote (seen with Gemma 3): the answer is clear, so keep it.
+        turn.content = clean_final(broken.group(1))
+    elif obj is None:
         turn.format_error = "reply is not a JSON object"
     elif allow_tools and isinstance(obj.get("tool"), str):
         args = obj.get("arguments") if isinstance(obj.get("arguments"), dict) else {}

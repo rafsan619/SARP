@@ -16,9 +16,16 @@ senior colleague. The assistant then:
 - **scores continuation risk** with SARP-Net and explains the SHAP drivers with project evidence;
 - **trains new counsellors**: training mode explains why each step matters.
 
+It is an **agent**, not a chatbot: the language model does not write the answer from a prompt. It decides
+which tools to use (the case rules, SARP-Net, past cases, the paper's evidence, or a question back to the
+counsellor), the harness checks every tool call and runs it, and the answer is built from the tool results.
+Requests outside study-abroad counselling ("Give me the program for Hello World"), document fraud and
+attempts to change its instructions are refused by a guardrail before the model sees them. While it works,
+the page shows each tool step; afterwards the steps fold away under the answer.
+
 The counsellor makes the final decision. They can correct any detail on the case sheet, dismiss a
-problem that doesn't apply, and flag a case for a senior counsellor. Senior counsellors see every case
-on the team overview page.
+problem that doesn't apply, and flag a case for a senior counsellor. Senior counsellors see every case,
+with the agent's tool steps for each reply, on the team overview page.
 
 ## Run it
 
@@ -52,7 +59,8 @@ follow [DEPLOY.md](DEPLOY.md).
 | Similar past cases | `cases.py` | The agency's real counsellor conversations (problem type first, then wording) |
 | Continuation risk and SHAP drivers | `risk_tool.py` | SARP-Net Gradient Boosting model, same code as the dashboard |
 | Evidence for each driver | `findings.py` | `results_ablation/`, `experiments/results/e2_*`, `results_paper2/` |
-| Written answer | `chat.py`, `llm.py`, `prompts.py` | Any OpenAI-compatible model, given the case sheet, case rules, SARP-Net result and past cases. Without a model, the same material is laid out without AI |
+| Input guardrail | `harness/guardrails.py` | Rules, plus a yes/no LLM judge for unclear messages. Refused messages never reach the agent |
+| The answer | `chat.py` → `harness/web.py` → `harness/loop.py` | The agent: the model picks tools from `harness/sarp_tools.py`, the harness checks arguments and figures. Without a model, `chat.py` lays out the case rules and past cases instead |
 | PC model gateway | `llm_gateway.py`, `start_gateway.ps1` | Lets the online site use the PC's GPU safely |
 | Storage | `store.py` | SQLite at `../agent_data/sarp_agent.db` on the PC; Postgres when `DATABASE_URL` is set |
 
@@ -78,12 +86,22 @@ never used, so it stays clean for evaluation.
 | `SARP_DATA_DIR` | `../data` | Folder holding `splits/` for past cases |
 | `SARP_DB_PATH` | `../agent_data/sarp_agent.db` | Case database |
 
-## Agent harness (in progress)
+## The agent harness
 
-`agent/harness/` is the new tool-calling agent that will replace the fixed pipeline in `chat.py`
-(see the plan doc "SARP-Agent: From Chatbot to Real Agent"). The LLM decides which tool to call; the
-harness checks and runs it, feeds the result back and repeats, up to a step limit. Every run is saved as
-a JSON trace in `../agent_data/traces/`.
+`agent/harness/` is the tool-calling agent behind the website (see the plan doc "SARP-Agent: From
+Chatbot to Real Agent"). The LLM decides which tool to call; the harness checks and runs it, feeds the
+result back and repeats, up to a step limit. On the PC every run is saved as a JSON trace in
+`../agent_data/traces/` (not online: Vercel has no lasting disk, so there the steps are kept with each
+reply in the database instead).
+
+For each counsellor message the website (`chat.py`):
+1. runs the input guardrail; a refused message gets a fixed reply and a badge, and the case is not changed;
+2. updates the case sheet from the message, so the counsellor sees what was understood;
+3. runs the agent (`harness/web.py`) on the first reachable model (team PC, then the backup), streaming
+   each tool step to the page. Details the counsellor typed into the case sheet are passed to the agent
+   too, so the argument guardrail accepts them as the counsellor's;
+4. falls back to the case-rules answer, with a notice, if no model is reachable or the model fails to give
+   a usable answer.
 
 | File | Role |
 |---|---|
@@ -92,7 +110,9 @@ a JSON trace in `../agent_data/traces/`.
 | `harness/sarp_tools.py` | The tools: `predict_continuation` (SARP-Net), `check_eligibility` (case rules), `search_past_cases`, `get_evidence` (paper findings), `ask_counsellor` |
 | `harness/guardrails.py` | Input guard (off-topic, misuse, prompt injection, refused before the LLM), argument grounding (tool values must come from the counsellor), output grounding (figures must come from tool results) |
 | `harness/loop.py` | The agent loop and system prompt |
-| `harness/trace.py` | Run traces with the counts the evaluation needs |
+| `harness/trace.py` | Run traces with the counts the evaluation needs; a listener shows steps live |
+| `harness/web.py` | Runs the agent for the website: model endpoints, language and training-mode lines, step events |
+| `harness/compare.py` | Builds `results_agent/COMPARISON.md`: every model and setting side by side |
 
 Try it (Ollama running). Without a message it runs the acceptance tests, including "Give me the program
 for Hello World", which is refused:
@@ -118,7 +138,15 @@ for Hello World", which is refused:
 .venv\Scripts\python.exe -m agent.harness.evaluate --model gemma3:4b
 ```
 Summaries with aggregate metrics only go to `results_agent/`; per-case results and traces stay in
-`../agent_data/eval/runs/`.
+`../agent_data/eval/runs/`. `--no-guardrails` measures the bare agent, and
+`python -m agent.harness.compare` rebuilds the comparison table.
+
+### Known limits (Gemma 3 4B on the team PC)
+
+- It sometimes stops after one tool, e.g. checks eligibility but does not also score continuation when
+  asked "what is his chance to continue". That is the model's choice; the comparison table measures it.
+- It often answers in English even when the counsellor writes Banglish or Bengali.
+- A reply takes about 10–25 s, because each tool step is another model call.
 
 ## Tests
 
