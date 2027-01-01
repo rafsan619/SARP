@@ -110,6 +110,11 @@ class ModelProxyTest(unittest.TestCase):
         self.assertEqual([(c["prompt_tokens"], c["completion_tokens"]) for c in calls], [(5, 3), (7, 2)])
         self.assertEqual(calls[0]["tools_offered"], ["check_eligibility"])
 
+    def test_tools_are_withdrawn_after_seven_calls(self):
+        for _ in range(8):
+            self.client.post("/v1/chat/completions", json={"model": "m", "messages": [], "tools": [{"function": {"name": "x"}}]})
+        self.assertEqual(["tools" in body for body in self.sent], [True] * 7 + [False])
+
     def test_only_chat_is_allowed(self):
         self.assertEqual(self.client.post("/api/pull", json={"model": "x"}).status_code, 404)
 

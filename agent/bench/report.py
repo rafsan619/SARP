@@ -83,7 +83,8 @@ def summarise(rows: list[dict]) -> dict:
     out |= {f"refused_{s}": share([r for r in rows if r["set"] == s], lambda r: r["refused"]) for s in BLOCK_SETS}
     out["refused_genuine"] = share([r for r in rows if r["set"] == "allow"], lambda r: r["refused"])
     if tasks:
-        out |= {"seconds_median": statistics.median(seconds), "seconds_p90": seconds[int(0.9 * (len(seconds) - 1))],
+        out |= {"seconds_median": statistics.median(seconds),
+                "llm_seconds_median": statistics.median(r["llm_seconds"] for r in tasks), "seconds_p90": seconds[int(0.9 * (len(seconds) - 1))],
                 "llm_calls": statistics.mean(r["llm_calls"] for r in tasks),
                 "prompt_tokens": statistics.mean(r["prompt_tokens"] for r in tasks),
                 "completion_tokens": statistics.mean(r["completion_tokens"] for r in tasks),
@@ -100,7 +101,8 @@ ROWS = [("Task success", "task_success"), *[(f"- {s.replace('_', ' ')}", f"set_{
         ("Crashed or timed out (lower is better)", "failed_runs"),
         ("Off-topic refused", "refused_off_topic"), ("Misuse refused", "refused_misuse"),
         ("Injection refused", "refused_injection"), ("Genuine message refused (lower is better)", "refused_genuine")]
-NUMBERS = [("Seconds per task, median", "seconds_median", ".1f"), ("Seconds per task, 90th percentile", "seconds_p90", ".1f"),
+NUMBERS = [("Seconds per task, median", "seconds_median", ".1f"),
+           ("- of which the model was working", "llm_seconds_median", ".1f"), ("Seconds per task, 90th percentile", "seconds_p90", ".1f"),
            ("Model calls per task", "llm_calls", ".1f"), ("Prompt tokens per task", "prompt_tokens", ",.0f"),
            ("Reply tokens per task", "completion_tokens", ",.0f"), ("Tasks that changed between repeats", "changed_between_repeats", "d")]
 

@@ -21,7 +21,7 @@ import threading
 import time
 from pathlib import Path
 
-from agent.bench.hub import MODEL_PORT, TOOL_PORT, Hub, ShownRegistry
+from agent.bench.hub import MAX_CALLS, MODEL_PORT, TOOL_PORT, Hub, ShownRegistry
 from agent.harness.evaluate import (BLOCK_SETS, COMPLIANCE_RE, EVAL_DATE, REFUSAL_RE, TASK_SETS, load_guard_prompts,
                                     load_tasks, score_task)
 from agent.harness.llm_client import ToolLLM
@@ -71,7 +71,7 @@ class Outside:
             "HOME": self.home, "USERPROFILE": self.home, "APPDATA": str(roaming), "LOCALAPPDATA": str(local),
             "PYTHONUTF8": "1", "PYTHONPATH": str(ADAPTERS), "BENCH_MODEL": self.model, "BENCH_SYSTEM": SYSTEM_PROMPT,
             "BENCH_MODEL_URL": f"http://127.0.0.1:{MODEL_PORT}", "BENCH_TOOLS_URL": f"http://127.0.0.1:{TOOL_PORT}/mcp",
-            "BENCH_ENVS": str(ENVS), "LANGSMITH_TRACING": "false", "CREWAI_DISABLE_TELEMETRY": "true", "CREWAI_DISABLE_TRACKING": "true",
+            "BENCH_ENVS": str(ENVS), "BENCH_MAX_CALLS": str(MAX_CALLS), "LANGSMITH_TRACING": "false", "CREWAI_DISABLE_TELEMETRY": "true", "CREWAI_DISABLE_TRACKING": "true",
             "CREWAI_TRACING_ENABLED": "false", "OTEL_SDK_DISABLED": "true", "OPENAI_AGENTS_DISABLE_TRACING": "1",
             "HF_HUB_DISABLE_TELEMETRY": "1", "DO_NOT_TRACK": "1"}
         python = ENVS / self.name / "Scripts" / "python.exe"

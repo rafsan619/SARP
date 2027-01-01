@@ -10,6 +10,7 @@ agent's own report is needed, and no agent can reach anything else through these
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 
@@ -22,8 +23,10 @@ from agent.harness.llm_client import MAX_TOKENS, MODEL_EXTRA_PAYLOAD
 from agent.harness.sarp_tools import sarp_registry
 from agent.harness.tools import ToolRegistry
 
-TOOL_PORT, MODEL_PORT = 8765, 11500
+TOOL_PORT = int(os.environ.get("BENCH_TOOL_PORT", 8765))      # other ports allow a wiring test during a real run
+MODEL_PORT = int(os.environ.get("BENCH_MODEL_PORT", 11500))
 TEMPERATURE = 0.1
+MAX_CALLS = 7       # model calls with tools per task: SARP-Agent's input judge and its 6 steps
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 ASK_NOTE = "Your questions were sent to the counsellor. End your turn now and wait for the reply."
 CHAT_PATHS = ("v1/chat/completions", "api/chat")
@@ -160,6 +163,9 @@ def model_app(log: Log, ollama_url: str, transport: httpx.AsyncBaseTransport | N
         started, body = time.time(), {}
         if chat:
             body = same_settings(path, json.loads(raw))
+            if len(log.llm) >= MAX_CALLS:                  # backstop: from here on the agent can only answer
+                body.pop("tools", None)
+                body.pop("tool_choice", None)
             raw = json.dumps(body).encode()
         upstream = await client.send(client.build_request(request.method, f"/{path}", content=raw or None,
                                                           headers={"Content-Type": "application/json"}), stream=True)
