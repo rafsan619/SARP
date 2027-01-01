@@ -20,12 +20,27 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from agent.harness.llm_client import MAX_TOKENS, MODEL_EXTRA_PAYLOAD
 from agent.harness.sarp_tools import sarp_registry
+from agent.harness.tools import ToolRegistry
 
 TOOL_PORT, MODEL_PORT = 8765, 11500
 TEMPERATURE = 0.1
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 ASK_NOTE = "Your questions were sent to the counsellor. End your turn now and wait for the reply."
 CHAT_PATHS = ("v1/chat/completions", "api/chat")
+
+
+def shown_schema(parameters: dict) -> dict:
+    """The schema agents are shown. CrewAI loses every field of a schema with top-level allOf/oneOf rules, so those
+    are left out for ALL agents (the descriptions state them in words); the server still enforces them."""
+    return {k: v for k, v in parameters.items() if k not in ("allOf", "oneOf", "dependentRequired")}
+
+
+class ShownRegistry(ToolRegistry):
+    """SARP-Agent's own registry in the benchmark: it is shown the same schemas as everyone else."""
+
+    def native_specs(self) -> list[dict]:
+        return [{"type": "function", "function": {"name": t.name, "description": t.description,
+                                                  "parameters": shown_schema(t.parameters)}} for t in self.tools.values()]
 
 
 class Log:
@@ -65,7 +80,7 @@ def tool_app(log: Log, registry=None) -> FastAPI:
         elif method == "ping":
             result = {}
         elif method == "tools/list":
-            result = {"tools": [{"name": t.name, "description": t.description, "inputSchema": t.parameters}
+            result = {"tools": [{"name": t.name, "description": t.description, "inputSchema": shown_schema(t.parameters)}
                                 for t in registry.tools.values()]}
         elif method == "tools/call":
             name, arguments = params.get("name", ""), params.get("arguments") or {}

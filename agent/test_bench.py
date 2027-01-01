@@ -13,7 +13,7 @@ import httpx
 from fastapi.testclient import TestClient
 
 from agent.bench import task_sheet
-from agent.bench.hub import Log, model_app, tool_app
+from agent.bench.hub import Log, ShownRegistry, model_app, tool_app
 from agent.harness.evaluate import EVAL_DATE
 
 BLANK = dict.fromkeys(task_sheet.COLUMNS)
@@ -68,7 +68,12 @@ class ToolServerTest(unittest.TestCase):
         from agent.harness.sarp_tools import sarp_registry
         self.assertEqual(self.rpc("initialize", protocolVersion="2025-06-18")["protocolVersion"], "2025-06-18")
         tools = {t["name"]: t["inputSchema"] for t in self.rpc("tools/list")["tools"]}
-        self.assertEqual(tools, {t.name: t.parameters for t in sarp_registry().tools.values()})
+        registry = ShownRegistry(list(sarp_registry().tools.values()))
+        self.assertEqual(tools, {t["function"]["name"]: t["function"]["parameters"] for t in registry.native_specs()})
+        self.assertEqual(len(tools), 5)
+        self.assertNotIn("oneOf", tools["predict_continuation"])      # CrewAI cannot read it ...
+        both = dict(gpa=3.5, country="UK", due_diligence="No", intake="2027-09", budget_band="10-15K", budget_amount=9)
+        self.assertTrue(self.rpc("tools/call", name="predict_continuation", arguments=both)["isError"])   # ... still enforced
         self.assertEqual(self.client.post("/mcp", json={"jsonrpc": "2.0", "method": "notifications/initialized"}).status_code, 202)
 
     def test_calls_are_run_and_logged(self):
