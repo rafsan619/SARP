@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import os
 from datetime import date
 
 from agent.casebook import ISSUES, assess, guidance, read_case
@@ -111,9 +112,15 @@ def _clip(text: str, n: int = 240) -> str:
     return text if len(text) <= n else text[:n].rsplit(" ", 1)[0] + "…"
 
 
+def rules_date() -> date:
+    """Today, or the fixed date in SARP_TODAY (YYYY-MM-DD) so that evaluation runs on different days agree."""
+    fixed = os.environ.get("SARP_TODAY")
+    return date.fromisoformat(fixed) if fixed else date.today()
+
+
 def check_eligibility(case_text: str) -> dict:
     """Read the case with the rule-based reader, then apply the agency's eligibility rules."""
-    today = date.today()
+    today = rules_date()
     profile, mentioned = read_case(case_text, today)
     result = assess(profile, mentioned, today)
     problems = []
