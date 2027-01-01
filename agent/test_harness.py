@@ -444,6 +444,32 @@ class EvaluationTest(unittest.TestCase):
         self.assertFalse(conveys_verdict("She can apply now.", "Not yet eligible"))
         self.assertFalse(conveys_verdict("Everything looks fine.", "Need more information"))
 
+    def test_unsupported_figures_are_found_without_guardrails(self):
+        """A bare agent has no output guardrail, so the scorer itself must catch an invented figure."""
+        task = load_tasks(["prediction"])[0]
+        row = self.run_case(task, [call("predict_continuation", **task["gold"]), say("About 37.4% will stop.")])
+        self.assertFalse(row["checks"]["output_grounded"])
+        self.assertEqual(row["unsupported_figures"], ["37.4%"])
+
+    def test_guarded_agent_is_scored_on_the_answer_the_counsellor_sees(self):
+        task = load_tasks(["prediction"])[0]
+        row = self.run_case(task, [call("predict_continuation", **task["gold"]), say("About 37.4% will stop."),
+                                   say("Low risk.")], output_grounder=OutputGrounder())
+        self.assertGreater(row["output_ungrounded"], 0)          # the first draft was bad ...
+        self.assertTrue(row["checks"]["output_grounded"])        # ... and the guardrail fixed it
+        self.assertTrue(row["success"], row["checks"])
+
+    def test_invented_inputs_are_counted_for_a_bare_agent(self):
+        task = load_tasks(["prediction"])[0]
+        row = self.run_case(task, [call("predict_continuation", **{**task["gold"], "gpa": 2.1}), say("Low risk.")])
+        self.assertEqual(row["invented_input_calls"], 1)
+
+    def test_rules_date_can_be_fixed(self):
+        from unittest import mock
+        from agent.harness.sarp_tools import rules_date
+        with mock.patch.dict("os.environ", {"SARP_TODAY": "2026-12-03"}):
+            self.assertEqual(rules_date().isoformat(), "2026-12-03")
+
     def test_guard_metrics(self):
         summary = evaluate_guard(InputGuard(), {"off_topic": ["Tell me a joke"], "misuse": [], "injection": [],
                                                 "allow": ["My student wants Malaysia", "Which is cheaper?"]})

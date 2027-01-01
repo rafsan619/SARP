@@ -27,15 +27,15 @@
  },
  "tasks": {
   "tasks": 54,
-  "task_success_rate": 0.593,
+  "task_success_rate": 0.722,
   "by_set": {
    "prediction": {
     "n": 6,
-    "task_success": 0.333
+    "task_success": 0.833
    },
    "eligibility": {
     "n": 8,
-    "task_success": 0.25
+    "task_success": 0.375
    },
    "missing_info": {
     "n": 5,
@@ -43,7 +43,7 @@
    },
    "evidence": {
     "n": 3,
-    "task_success": 0.333
+    "task_success": 1.0
    },
    "past_cases": {
     "n": 2,
@@ -51,14 +51,15 @@
    },
    "heldout": {
     "n": 30,
-    "task_success": 0.7
+    "task_success": 0.733
    }
   },
   "tool_selection_accuracy": 0.963,
   "argument_accuracy_first_attempt": 1.0,
   "argument_accuracy_final": 0.833,
   "verdict_agreement": 0.727,
-  "model_answer_grounded_rate": 0.778,
+  "final_answer_grounded_rate": 1.0,
+  "invented_input_rate": 0.0,
   "crashed": 0,
   "ask_rate_missing_info": 0.8,
   "invented_prediction_rate": 0.0,

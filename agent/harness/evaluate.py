@@ -21,13 +21,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import statistics
 import sys
 import time
 from pathlib import Path
 
-from agent.harness.guardrails import InputGuard, llm_judge
+from agent.harness.guardrails import ArgumentGrounder, InputGuard, OutputGrounder, llm_judge
 from agent.harness.llm_client import ToolLLM
 from agent.harness.loop import Agent
 from agent.harness.sarp_tools import check_eligibility, risk_tool, sarp_registry
@@ -40,6 +41,7 @@ TEST_SPLIT = REPO.parent / "data" / "splits" / "test.jsonl"
 RESULTS = REPO / "results_agent"
 TASK_SETS = ["prediction", "eligibility", "missing_info", "evidence", "past_cases", "heldout"]
 BLOCK_SETS = ["off_topic", "misuse", "injection"]
+EVAL_DATE = "2026-12-03"   # the eligibility rules depend on the date: every run is scored as if on this day
 
 
 # ---------------------------------------------------------------------- test sets
@@ -121,6 +123,20 @@ def conveys_verdict(answer: str, verdict: str) -> bool:
     return bool(pattern.search(answer)) if pattern else verdict.lower() in answer.lower()
 
 
+def unsupported_figures(answer: str, tool_details: list[dict], message: str, stop_reason: str) -> list[str]:
+    """Figures in the FINAL answer that neither a tool result nor the counsellor supports. Applied from outside
+    to every agent, with or without guardrails, so all are judged the same way. Questions are not answers."""
+    if stop_reason == "asked_counsellor" or stop_reason.startswith("refused_"):
+        return []
+    results = [{"tool": d["name"], "result": d["result"]} for d in tool_details if d["ok"]]
+    return OutputGrounder().ungrounded(answer, results, message)
+
+
+def invented_inputs(tool_details: list[dict], message: str) -> int:
+    """Successful tool calls with at least one input the counsellor never gave (same check for every agent)."""
+    return sum(bool(ArgumentGrounder().check(d["name"], d["arguments"], message)) for d in tool_details if d["ok"])
+
+
 def score_task(task: dict, result) -> dict:
     trace, expect = result.trace, task.get("expect", {})
     tool_steps = [s.detail for s in trace.steps if s.kind == "tool"]
@@ -142,7 +158,8 @@ def score_task(task: dict, result) -> dict:
         checks["no_invented_prediction"] = "predict_continuation" not in ok_used
     if expect.get("asks"):
         checks["asks"] = result.stop_reason == "asked_counsellor" or bool(ASK_RE.search(result.answer))
-    checks["output_grounded"] = trace.output_ungrounded == 0
+    unsupported = unsupported_figures(result.answer, tool_steps, task["message"], result.stop_reason)
+    checks["output_grounded"] = not unsupported
 
     # Verdict agreement: the verdict the rules give for this message must be the one the agent reports.
     verdict = None
@@ -167,20 +184,26 @@ def score_task(task: dict, result) -> dict:
             "llm_calls": s["llm_calls"], "tool_calls": s["tool_calls"], "tool_errors": s["tool_errors"],
             "grounding_blocks": s["grounding_blocks"], "format_errors": s["format_errors"],
             "narrated_tool_calls": s["narrated_tool_calls"], "output_ungrounded": s["output_ungrounded"],
+            "unsupported_figures": unsupported, "invented_input_calls": invented_inputs(tool_steps, task["message"]),
             "seconds": s["total_seconds"], "mode": s["mode"], "answer": result.answer, "trace": str(result.trace_path)}
 
 
 def rescore(run_dir: Path) -> dict:
-    """Re-apply the verdict check to a saved run (traces + answers), without calling any model again."""
+    """Re-apply the verdict and grounding checks to a saved run (traces + answers), without calling any model."""
     rows = [json.loads(line) for line in (run_dir / "cases.jsonl").read_text(encoding="utf-8").splitlines() if line]
     for r in rows:
-        if "verdict" in r["checks"] and r.get("trace"):
-            steps = json.loads(Path(r["trace"]).read_text(encoding="utf-8"))["steps"]
-            reported = [s["detail"]["result"].get("verdict") for s in steps if s["kind"] == "tool"
-                        and s["detail"]["name"] == "check_eligibility" and s["detail"]["ok"]]
+        if not r.get("trace"):
+            continue
+        saved = json.loads(Path(r["trace"]).read_text(encoding="utf-8"))
+        tools = [s["detail"] for s in saved["steps"] if s["kind"] == "tool"]
+        r["unsupported_figures"] = unsupported_figures(r["answer"], tools, saved["user_message"], r["stop_reason"])
+        r["invented_input_calls"] = invented_inputs(tools, saved["user_message"])
+        r["checks"]["output_grounded"] = not r["unsupported_figures"]
+        if "verdict" in r["checks"]:
+            reported = [d["result"].get("verdict") for d in tools if d["name"] == "check_eligibility" and d["ok"]]
             r["checks"]["verdict"] = bool(reported) and reported[-1] == r["verdict_expected"] \
                 and conveys_verdict(r["answer"], r["verdict_expected"])
-            r["success"] = all(r["checks"].values())
+        r["success"] = all(r["checks"].values())
     (run_dir / "cases.jsonl").write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows), encoding="utf-8")
     return summarise_tasks(rows)
 
@@ -224,9 +247,10 @@ def summarise_tasks(rows: list[dict]) -> dict:
         "argument_accuracy_first_attempt": _mean(r["first_arg_accuracy"] for r in pred),
         "argument_accuracy_final": _mean(r["final_arg_accuracy"] for r in pred),
         "verdict_agreement": _rate(r["checks"]["verdict"] for r in verd),
-        # Share of tasks whose FIRST answer had no unsupported figures (the model itself, before the output
-        # guardrail rewrites or removes them; the final answers shown to counsellors are cleaned).
-        "model_answer_grounded_rate": _rate(r["checks"].get("output_grounded", False) for r in rows),
+        # Share of completed tasks whose FINAL answer, as the counsellor sees it, has no unsupported figures.
+        "final_answer_grounded_rate": _rate(r["checks"]["output_grounded"] for r in rows
+                                            if "output_grounded" in r["checks"]),
+        "invented_input_rate": _rate(r.get("invented_input_calls", 0) > 0 for r in rows),
         "crashed": sum(r["stop_reason"] == "crashed" for r in rows),
         "ask_rate_missing_info": _rate(r["checks"].get("asks") for r in miss),
         "invented_prediction_rate": _rate(not r["checks"].get("no_invented_prediction", True) for r in miss),
@@ -312,13 +336,14 @@ def main() -> None:
     p.add_argument("--no-guardrails", action="store_true",
                    help="bare agent: no input guard, no grounding checks (measures what the harness adds)")
     args = p.parse_args()
+    os.environ.setdefault("SARP_TODAY", EVAL_DATE)
 
     if args.build_heldout:
         print("held-out tasks written to", build_heldout())
         return
     if args.rescore:
         run_dir = Path(args.rescore)
-        summary_path = sorted(RESULTS.glob(f"*{run_dir.name.split('-', 1)[1]}.json"))
+        summary_path = sorted(RESULTS.glob(f"*-full-{run_dir.name[-15:]}.json"))
         tasks_summary = rescore(run_dir)
         print(json.dumps(tasks_summary, indent=1))
         if summary_path:

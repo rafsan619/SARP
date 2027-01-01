@@ -27,11 +27,11 @@
  },
  "tasks": {
   "tasks": 54,
-  "task_success_rate": 0.704,
+  "task_success_rate": 0.759,
   "by_set": {
    "prediction": {
     "n": 6,
-    "task_success": 0.333
+    "task_success": 0.833
    },
    "eligibility": {
     "n": 8,
@@ -58,7 +58,8 @@
   "argument_accuracy_first_attempt": 0.733,
   "argument_accuracy_final": 0.833,
   "verdict_agreement": 0.703,
-  "model_answer_grounded_rate": 0.907,
+  "final_answer_grounded_rate": 1.0,
+  "invented_input_rate": 0.0,
   "crashed": 0,
   "ask_rate_missing_info": 0.8,
   "invented_prediction_rate": 0.0,

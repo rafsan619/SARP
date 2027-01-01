@@ -27,15 +27,15 @@
  },
  "tasks": {
   "tasks": 54,
-  "task_success_rate": 0.722,
+  "task_success_rate": 0.778,
   "by_set": {
    "prediction": {
     "n": 6,
-    "task_success": 0.5
+    "task_success": 0.833
    },
    "eligibility": {
     "n": 8,
-    "task_success": 0.625
+    "task_success": 0.75
    },
    "missing_info": {
     "n": 5,
@@ -58,7 +58,8 @@
   "argument_accuracy_first_attempt": 0.7,
   "argument_accuracy_final": 0.833,
   "verdict_agreement": 0.735,
-  "model_answer_grounded_rate": 0.944,
+  "final_answer_grounded_rate": 1.0,
+  "invented_input_rate": 0.0,
   "crashed": 0,
   "ask_rate_missing_info": 0.8,
   "invented_prediction_rate": 0.0,
