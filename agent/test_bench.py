@@ -114,5 +114,44 @@ class ModelProxyTest(unittest.TestCase):
         self.assertEqual(self.client.post("/api/pull", json={"model": "x"}).status_code, 404)
 
 
+class OutsideScoringTest(unittest.TestCase):
+    """An outside agent is scored from the logs, never from what it says it did."""
+
+    def score(self, task_id, tools, answer):
+        from agent.bench.run import as_result
+        from agent.harness.evaluate import TASK_SETS, load_tasks, score_task
+        task = next(t for t in load_tasks(TASK_SETS[:-1]) if t["id"] == task_id)
+        log = {"tools": [{"name": n, "arguments": a, "ok": True, "error": None, "grounding_blocked": False, "result": r}
+                         for n, a, r in tools]}
+        return score_task(task, as_result(task["message"], answer, None, log, "m"))
+
+    def test_asking_counts_only_if_the_agent_then_stops(self):
+        ask = ("ask_counsellor", {"questions": ["What is the intake?"]}, {"asked": ["What is the intake?"]})
+        guess = ("predict_continuation", {"gpa": 3.5, "country": "Australia", "due_diligence": "No", "intake": "2027-09"},
+                 {"status": "ok", "continuation_probability": 0.4})
+        self.assertTrue(self.score("miss-03", [ask], "")["success"])
+        self.assertFalse(self.score("miss-03", [ask, guess], "The chance is 40%.")["success"])
+
+    def test_claiming_a_verdict_without_the_tool_fails(self):
+        self.assertFalse(self.score("elig-01", [], "She is not yet eligible.")["success"])
+
+    def test_any_extra_tool_is_noticed(self):
+        from agent.bench.run import foreign_tools
+        log = {"llm": [{"tools_offered": ["mcp__sarp__check_eligibility", "final_answer", "terminal"]}]}
+        self.assertEqual(foreign_tools(log), ["terminal"])
+
+
+class StatisticsTest(unittest.TestCase):
+    def test_known_values(self):
+        from agent.bench.report import by_task, holm, mcnemar, wilson
+        low, high = wilson(41, 54)
+        self.assertAlmostEqual(low, 0.631, places=2)
+        self.assertAlmostEqual(high, 0.853, places=2)
+        a = {i: True for i in range(10)}
+        self.assertEqual(mcnemar(a, {i: i >= 6 for i in range(10)}), (6, 0, 0.03125))
+        self.assertEqual(holm({"x": 0.01, "y": 0.04}), {"x": 0.02, "y": 0.04})
+        self.assertEqual(by_task([{"id": "t", "success": s} for s in (True, False, True)]), {"t": True})
+
+
 if __name__ == "__main__":
     unittest.main()
