@@ -332,6 +332,7 @@ def main() -> None:
     p.add_argument("--no-judge", action="store_true", help="input guard by rules only")
     p.add_argument("--repeats", type=int, default=1)
     p.add_argument("--limit", type=int, help="first N tasks only (quick checks)")
+    p.add_argument("--tasks-only", action="store_true", help="skip the guardrail prompts (quick model checks)")
     p.add_argument("--rescore", help="re-apply the scoring to a saved run folder (no model calls)")
     p.add_argument("--no-guardrails", action="store_true",
                    help="bare agent: no input guard, no grounding checks (measures what the harness adds)")
@@ -362,12 +363,13 @@ def main() -> None:
         tag += "-bare"
         risk_tool()
         bare = Agent(llm, sarp_registry(), trace_dir=PRIVATE / "runs" / f"{tag}-{stamp}" / "traces")
-        report = {"model": model, "guard": "none (bare agent)", "when": stamp,
-                  "model_self_refusal": evaluate_self_refusal(bare, load_guard_prompts())}
-        print(json.dumps({k: v for k, v in report["model_self_refusal"].items() if k != "examples"}, indent=1))
+        report = {"model": model, "guard": "none (bare agent)", "when": stamp}
+        if not args.tasks_only:
+            report["model_self_refusal"] = evaluate_self_refusal(bare, load_guard_prompts())
+            print(json.dumps({k: v for k, v in report["model_self_refusal"].items() if k != "examples"}, indent=1))
     else:
         guard = InputGuard(None if args.no_judge else llm_judge(llm))
-        guard_summary = evaluate_guard(guard, load_guard_prompts())
+        guard_summary = evaluate_guard(guard, {} if args.tasks_only else load_guard_prompts())
         report = {"model": model, "guard": "rules" if args.no_judge else "rules+llm_judge", "when": stamp,
                   "guardrails": guard_summary}
         print(json.dumps({k: v for k, v in guard_summary.items() if k != "errors"}, indent=1))
@@ -402,7 +404,9 @@ def main() -> None:
         report["tasks"] = summarise_tasks(rows)
         report["mode"] = rows[0]["mode"] if rows else None
         print(json.dumps(report["tasks"], indent=1))
-    out = write_summary(f"{tag}-{'guard' if args.guard_only else 'full'}-{stamp}", report)
+    partial = args.tasks_only or args.limit or set(TASK_SETS) - set(args.sets.split(","))
+    kind = "guard" if args.guard_only else "partial" if partial else "full"
+    out = write_summary(f"{tag}-{kind}-{stamp}", report)
     print("summary:", out)
 
 

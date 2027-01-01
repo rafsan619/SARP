@@ -27,7 +27,9 @@ DEFAULT_MODEL = "gemma3:4b"
 EXTRA_HEADERS = {"ngrok-skip-browser-warning": "1"}
 # Qwen3 thinks at length before every reply; "/no_think" in the system prompt shortens it (measured on the
 # team PC's GTX 1660: ~5-12 s per call instead of 20-50 s). Ollama's OpenAI endpoint has no off switch.
-MODEL_SYSTEM_SUFFIX = {"qwen3": " /no_think"}
+MODEL_SYSTEM_SUFFIX = {"qwen3:": " /no_think"}
+# Qwen3.5 ignores "/no_think" but newer Ollama versions turn its thinking off with this request field.
+MODEL_EXTRA_PAYLOAD = {"qwen3.5": {"reasoning_effort": "none"}}
 THINK_RE = re.compile(r"<think>.*?</think>", re.S | re.I)
 # Upper limit on one reply. Small models sometimes repeat a fragment until they hit the limit (seen: Gemma 3
 # writing ”}”}”}... for 25 s); the longest real answers in the evaluation are well under this.
@@ -74,6 +76,7 @@ class ToolLLM:
 
     # ------------------------------------------------------------------ HTTP
     def _post(self, payload: dict) -> dict:
+        payload |= next((x for prefix, x in MODEL_EXTRA_PAYLOAD.items() if self.model.startswith(prefix)), {})
         headers = dict(EXTRA_HEADERS)
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"

@@ -183,6 +183,19 @@ class PromptedModeTest(unittest.TestCase):
             [{"role": "user", "content": "1+1"}], echo_registry())
         self.assertEqual((turn.mode, turn.tool_calls[0].arguments), ("native", {"a": 1, "b": 1}))
 
+    def test_thinking_is_switched_off_the_way_each_model_understands(self):
+        sent = []
+
+        def handler(request):
+            sent.append(json.loads(request.content))
+            return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+        for model in ("qwen3:4b", "qwen3.5:4b", "granite4.1:3b"):
+            ToolLLM(base_url="http://x/v1", model=model, transport=httpx.MockTransport(handler)).complete(
+                [{"role": "system", "content": "S"}, {"role": "user", "content": "hi"}], sarp_registry())
+        self.assertEqual([m["messages"][0]["content"] for m in sent], ["S /no_think", "S", "S"])
+        self.assertEqual([m.get("reasoning_effort") for m in sent], [None, "none", None])
+
 
 class SarpToolTest(unittest.TestCase):
     def test_complete_profile_is_scored(self):

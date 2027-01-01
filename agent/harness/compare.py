@@ -60,6 +60,8 @@ def _fmt(v, kind):
 def latest_runs() -> list[dict]:
     best: dict[tuple, dict] = {}
     for path in RESULTS.glob("*.json"):
+        if "-partial-" in path.name:      # quick checks on some of the tasks are not comparable
+            continue
         data = json.loads(path.read_text(encoding="utf-8"))
         key = (data["model"], data.get("guard"))
         size = (data.get("tasks") or {}).get("tasks", 0)
