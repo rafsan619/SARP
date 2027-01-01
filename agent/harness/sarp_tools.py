@@ -247,8 +247,14 @@ ASK_DESCRIPTION = (
 )
 
 
-def format_questions(result: dict) -> str:
-    lines = [f"To assess this case I need a few details{': ' + result['reason'] if result.get('reason') else '.'}"]
+def format_questions(result: dict, eligibility: dict | None = None) -> str:
+    """The questions, after the verdict check_eligibility already gave this turn (if it gave one): a counsellor
+    must hear "Not yet eligible" now, not only once every other detail is known."""
+    lines = []
+    if eligibility and eligibility["verdict"] != "Need more information":
+        found = "; ".join(p["problem"] for p in eligibility["problems"][:3])
+        lines += [f"So far: {eligibility['verdict']}. " + (f"Found: {found}." if found else eligibility["reason"]), ""]
+    lines += [f"To assess this case I need a few details{': ' + result['reason'] if result.get('reason') else '.'}"]
     lines += [f"- {q}" for q in result["asked"]]
     return "\n".join(lines)
 

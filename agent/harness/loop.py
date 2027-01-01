@@ -147,7 +147,8 @@ class Agent:
                 tool = self.tools.tools.get(call.name)
                 if result.ok and tool is not None and tool.ends_turn:
                     from agent.harness.sarp_tools import format_questions
-                    answer, stop = format_questions(result.content), "asked_counsellor"
+                    verdict = next((t["result"] for t in reversed(tool_results) if t["tool"] == "check_eligibility"), None)
+                    answer, stop = format_questions(result.content, verdict), "asked_counsellor"
                     break
             if stop == "asked_counsellor":
                 break

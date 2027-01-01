@@ -449,6 +449,20 @@ class EvaluationTest(unittest.TestCase):
         silent = self.run_case(task, [call("check_eligibility", **case_text), say("There is a problem with funds.")])
         self.assertFalse(silent["checks"]["verdict"])
 
+    def test_known_verdict_is_stated_before_the_questions(self):
+        """Seen in the benchmark: the agent found a blocker, then only asked for the GPA."""
+        task = load_tasks(["eligibility"])[0]
+        ask = call("ask_counsellor", questions=["What is the GPA?"])
+        row = self.run_case(task, [call("check_eligibility", case_text=task["message"]), ask])
+        self.assertTrue(row["success"], row["checks"])
+        self.assertTrue(row["answer"].startswith("So far: Not yet eligible. Found: "), row["answer"])
+        self.assertIn("- What is the GPA?", row["answer"])
+        without = self.run_case(task, [ask])
+        self.assertNotIn("So far", without["answer"])      # no verdict is made up when the rules were not checked
+        vague = "My student wants to go abroad, what should I do next?"
+        unknown = self.run_case({**task, "message": vague}, [call("check_eligibility", case_text=vague), ask])
+        self.assertNotIn("So far", unknown["answer"])
+
     def test_verdict_can_be_paraphrased(self):
         """Seen with Gemma 3: the right verdict, in its own words. The scorer must accept the meaning."""
         from agent.harness.evaluate import conveys_verdict
