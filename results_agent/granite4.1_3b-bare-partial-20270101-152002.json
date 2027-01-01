@@ -1,0 +1,48 @@
+{
+ "model": "granite4.1:3b",
+ "guard": "none (bare agent)",
+ "when": "20270101-152002",
+ "tasks": {
+  "tasks": 24,
+  "task_success_rate": 0.417,
+  "by_set": {
+   "prediction": {
+    "n": 6,
+    "task_success": 0.0
+   },
+   "eligibility": {
+    "n": 8,
+    "task_success": 0.125
+   },
+   "missing_info": {
+    "n": 5,
+    "task_success": 1.0
+   },
+   "evidence": {
+    "n": 3,
+    "task_success": 0.667
+   },
+   "past_cases": {
+    "n": 2,
+    "task_success": 1.0
+   }
+  },
+  "tool_selection_accuracy": 0.833,
+  "argument_accuracy_first_attempt": 0.633,
+  "argument_accuracy_final": 0.633,
+  "verdict_agreement": 0.636,
+  "final_answer_grounded_rate": 0.667,
+  "invented_input_rate": 0.042,
+  "crashed": 0,
+  "ask_rate_missing_info": 1.0,
+  "invented_prediction_rate": 0.0,
+  "false_refusal_rate_tasks": 0.0,
+  "grounding_blocks_per_task": 0,
+  "format_error_rate": 0.0,
+  "narrated_tool_call_rate": 0.083,
+  "mean_llm_calls": 1.917,
+  "mean_seconds": 13.31,
+  "p90_seconds": 24.53
+ },
+ "mode": "native"
+}
