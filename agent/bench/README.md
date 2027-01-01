@@ -22,6 +22,8 @@ Compares SARP-Agent with other agents on the same model, the same five SARP tool
   that log, not from their own reports.
 - The proxy gives everyone the same temperature, reply limit (1,024 tokens) and thinking mode.
 - Every agent may make 7 model calls per task (SARP-Agent: 6 steps and a final answer; its guardrail may add one).
+- After `ask_counsellor`, outside agents are told to end their turn with what they have found so far. None is cut
+  off, because SARP-Agent's own reply also states the verdict it already knows.
 - An agent that is offered any tool besides the five SARP tools is stopped.
 
 ## Set up

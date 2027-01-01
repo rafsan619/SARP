@@ -28,7 +28,9 @@ MODEL_PORT = int(os.environ.get("BENCH_MODEL_PORT", 11500))
 TEMPERATURE = 0.1
 MAX_CALLS = 7       # model calls with tools per task: SARP-Agent's input judge and its 6 steps
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-ASK_NOTE = "Your questions were sent to the counsellor. End your turn now and wait for the reply."
+# SARP-Agent states a known verdict with its questions, so the others get the same chance to finish their message.
+ASK_NOTE = ("Your questions were sent to the counsellor. End your turn now: briefly say what you have found so far, "
+            "then wait for the reply.")
 CHAT_PATHS = ("v1/chat/completions", "api/chat")
 
 
