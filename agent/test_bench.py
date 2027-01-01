@@ -3,12 +3,17 @@
 Run from the repository root:
     .venv\\Scripts\\python.exe -m unittest agent.test_bench -v
 """
+import json
 import os
 import tempfile
 import unittest
 from pathlib import Path
 
+import httpx
+from fastapi.testclient import TestClient
+
 from agent.bench import task_sheet
+from agent.bench.hub import Log, model_app, tool_app
 from agent.harness.evaluate import EVAL_DATE
 
 BLANK = dict.fromkeys(task_sheet.COLUMNS)
@@ -49,6 +54,59 @@ class TaskSheetTest(unittest.TestCase):
     def test_a_second_person_must_check(self):
         row = self.row(set="past_cases", message="Have we helped students like this before?", checked_by="A")
         self.assertEqual(task_sheet.problems_in(row), ["written and checked by the same person"])
+
+
+class ToolServerTest(unittest.TestCase):
+    def setUp(self):
+        self.log = Log()
+        self.client = TestClient(tool_app(self.log))
+
+    def rpc(self, method, **params):
+        return self.client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).json()["result"]
+
+    def test_lists_the_same_five_tools_sarp_agent_uses(self):
+        from agent.harness.sarp_tools import sarp_registry
+        self.assertEqual(self.rpc("initialize", protocolVersion="2025-06-18")["protocolVersion"], "2025-06-18")
+        tools = {t["name"]: t["inputSchema"] for t in self.rpc("tools/list")["tools"]}
+        self.assertEqual(tools, {t.name: t.parameters for t in sarp_registry().tools.values()})
+        self.assertEqual(self.client.post("/mcp", json={"jsonrpc": "2.0", "method": "notifications/initialized"}).status_code, 202)
+
+    def test_calls_are_run_and_logged(self):
+        good = self.rpc("tools/call", name="get_evidence", arguments={"factor": "budget"})
+        bad = self.rpc("tools/call", name="get_evidence", arguments={"factor": "horoscope"})
+        asked = self.rpc("tools/call", name="ask_counsellor", arguments={"questions": ["What is the GPA?"]})
+        self.assertEqual((good["isError"], bad["isError"]), (False, True))
+        self.assertIn("End your turn", asked["content"][0]["text"])
+        self.assertEqual([(t["name"], t["ok"]) for t in self.log.finish()["tools"]],
+                         [("get_evidence", True), ("get_evidence", False), ("ask_counsellor", True)])
+
+
+class ModelProxyTest(unittest.TestCase):
+    def setUp(self):
+        self.sent, self.log = [], Log()
+
+        def ollama(request):
+            self.sent.append(json.loads(request.content))
+            if request.url.path == "/api/chat":
+                return httpx.Response(200, text='{"message":{"content":"a"}}\n{"done":true,"prompt_eval_count":7,"eval_count":2}\n')
+            return httpx.Response(200, text='data: {"choices":[]}\n\ndata: {"usage":{"prompt_tokens":5,"completion_tokens":3}}\n\ndata: [DONE]\n')
+
+        self.client = TestClient(model_app(self.log, "http://ollama.test", httpx.MockTransport(ollama)))
+
+    def test_everyone_gets_the_same_settings_and_is_logged(self):
+        tools = [{"type": "function", "function": {"name": "check_eligibility"}}]
+        self.client.post("/v1/chat/completions", json={"model": "qwen3.5:4b", "temperature": 1.5, "max_tokens": 9999,
+                                                       "stream": True, "messages": [], "tools": tools})
+        self.client.post("/api/chat", json={"model": "qwen3.5:4b", "messages": [], "options": {"temperature": 2, "num_ctx": 1}})
+        v1, native = self.sent
+        self.assertEqual((v1["temperature"], v1["max_tokens"], v1["reasoning_effort"]), (0.1, 1024, "none"))
+        self.assertEqual((native["options"], native["think"]), ({"temperature": 0.1, "num_predict": 1024}, False))
+        calls = self.log.finish()["llm"]
+        self.assertEqual([(c["prompt_tokens"], c["completion_tokens"]) for c in calls], [(5, 3), (7, 2)])
+        self.assertEqual(calls[0]["tools_offered"], ["check_eligibility"])
+
+    def test_only_chat_is_allowed(self):
+        self.assertEqual(self.client.post("/api/pull", json={"model": "x"}).status_code, 404)
 
 
 if __name__ == "__main__":
