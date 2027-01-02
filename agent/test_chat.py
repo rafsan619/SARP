@@ -186,7 +186,50 @@ class CasebookTest(unittest.TestCase):
     def test_complete_case_without_problems(self):
         updates, mentioned = read_case("Master's in Computer Science in the UK, CGPA 3.6 out of 4, IELTS 7.0, "
                                        "budget 30 lakh, bank statement ready, September 2027 intake.", TODAY)
-        self.assertIn(assess(updates, mentioned, TODAY)["verdict"], ("Likely eligible", "Potentially eligible"))
+        self.assertEqual(assess(updates, mentioned, TODAY)["verdict"], "Likely eligible")
+
+    def test_bank_statement_wordings(self):
+        ready = ["Bank statement ready.", "The bank statement is ready.", "Bank statement is complete.",
+                 "His bank statement has completed 28 days.", "The bank statement has been held for 28 days.",
+                 "The funds have been in the bank for more than 28 days.", "Bank statement is 45 days old.",
+                 "The bank statement is mature.", "Bank statement ready ache.", "ব্যাংক স্টেটমেন্ট রেডি।",
+                 "Bank statement is ready and he has no study gap."]
+        not_ready = ["The bank statement has not completed 28 days.", "The bank statement is only 10 days old.",
+                     "Bank statement is not ready yet.", "Bank statement ready na.", "Bank statement hoy nai.",
+                     "Bank statement er 28 din complete hoyni.", "Bank statement has completed 10 of 28 days.",
+                     "The bank statement will be ready next month.", "Bank statement ready, but 28 days not completed.",
+                     "ব্যাংক স্টেটমেন্ট এখনো রেডি হয়নি।", "ব্যাংক স্টেটমেন্টের ২৮ দিন হয়নি।",
+                     "Bank statement and sponsor letter are not ready.", "Can she apply if the bank statement is not ready?"]
+        unknown = ["Does the bank statement need to be 28 days old?", "Is the bank statement ready?",
+                   "I am not sure if the bank statement is ready.", "Bank statement 28 days lagbe?",
+                   "What if the bank statement is ready by then?", "ব্যাংক স্টেটমেন্ট কি লাগবে?",
+                   "The passport will take 10 days."]
+        for state, texts in (("Ready", ready), ("Not ready", not_ready), (None, unknown)):
+            for text in texts:
+                with self.subTest(text=text):
+                    updates, mentioned = read_case(text, TODAY)
+                    self.assertEqual(updates.get("bank_status"), state)
+                    self.assertEqual("bank_not_ready" in mentioned, state == "Not ready")
+        self.assertEqual(read_case("The bank statement is only 10 days old.", TODAY)[0]["bank_days"], 10)
+
+    def test_a_denied_problem_is_not_a_problem(self):
+        denied = {"study_gap": ["No study gap.", "There is no gap.", "He has no study gap.", "Study gap nai.",
+                                "Without any study gap.", "স্টাডি গ্যাপ নেই।", "Wants to study in Singapore."],
+                  "visa_refusal": ["He has no visa refusal.", "No previous visa refusal.", "Never been refused.",
+                                   "She has not been refused a visa before.", "Visa refusal nai.", "Gap nai, refusal o nai.", "Visa refuse hoy nai.",
+                                   "ভিসা রিফিউজ হয়নি।"],
+                  "dependants": ["No dependants.", "He has no wife or children.", "Dependant nai."]}
+        real = {"study_gap": ["He has a 3 year study gap.", "No, there is a study gap.", "4 bochor study gap ache.",
+                              "He has no explanation for the study gap."],
+                "visa_refusal": ["Canada visa refused.", "No visa refusal from the UK, but he was refused by Canada.",
+                                 "আগে ভিসা রিফিউজ হয়েছে।"],
+                "dependants": ["He wants to bring his wife.", "No children, but his wife will come."]}
+        for expected, groups in ((False, denied), (True, real)):
+            for issue, texts in groups.items():
+                for text in texts:
+                    with self.subTest(text=text):
+                        self.assertEqual(issue in read_case(text, TODAY)[1], expected)
+        self.assertIs(read_case("He has no visa refusal.", TODAY)[0]["visa_refusal"], False)
 
 
 class EngineTest(unittest.TestCase):
@@ -302,6 +345,15 @@ class EngineTest(unittest.TestCase):
         engine.update_profile(cid, {"gpa": 3.2, "gpa_scale": 4})
         run(engine, "client-0010", "What is the risk now?", cid=cid)
         self.assertIn("Latest result: 3.20 / 4", agent.calls[1]["message"])
+
+    def test_a_later_message_settles_the_bank_problem(self):
+        engine = make_engine()
+        cid, _, _, _ = run(engine, "client-0011", "Wants the UK. The bank statement is only 10 days old.")
+        run(engine, "client-0011", "The bank statement is ready now.", cid=cid)
+        state = engine.store.get_conversation(cid)["state"]
+        self.assertEqual(state["profile"]["bank_status"], "Ready")
+        self.assertNotIn("bank_days", state["profile"])
+        self.assertNotIn("bank_not_ready", state["mentioned"])
 
     def test_edit_dismiss_and_flag(self):
         engine = make_engine()

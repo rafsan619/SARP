@@ -243,8 +243,14 @@ class ChatEngine:
             profile.pop("budget_band", None)
         if "gpa" in updates:
             profile.pop("gpa_scale", None)
+        if "bank_status" in updates:
+            profile.pop("bank_days", None)
         profile.update({k: v for k, v in updates.items() if v is not None})
-        state["mentioned"] = sorted(set(state["mentioned"]) | mentioned)
+        # "The bank statement is ready now" or "no study gap" settles a problem named earlier in the chat.
+        settled = {issue for field, good in (("bank_status", "Ready"), ("visa_refusal", False),
+                                             ("dependants", False), ("gap_years", 0))
+                   if field in updates and updates[field] == good for issue in FIELD_ISSUES[field]}
+        state["mentioned"] = sorted((set(state["mentioned"]) - settled) | mentioned)
 
         sheet = self._refresh(state, text)
         yield {"type": "case", "case": sheet}

@@ -48,9 +48,7 @@ ISSUES: dict[str, dict] = {
     "bank_not_ready": {
         "title": "Bank statement not ready",
         "severity": "blocker",
-        "triggers": _rx(r"bank\s*statement.{0,40}(not|isn'?t|hoy\s*nai|hoyni|ready\s*na|mature|28|matured)|"
-                        r"(not|didn'?t).{0,15}(complete|finish|mature).{0,15}28|28\s*(days|din|দিন)|"
-                        r"funds?\s*(not|isn'?t)\s*(ready|enough)|ব্যাংক\s*স্টেটমেন্ট"),
+        "triggers": None,   # read by _bank_status, which tells "has completed 28 days" from "has not"
         "summary": "The student's funds have not been held long enough, or are not yet in the account.",
         "check": ["The holding period the visa route needs (for example 28 days for the UK) and when it completes",
                   "The application, deposit and visa deadlines for the intended intake",
@@ -144,7 +142,7 @@ ISSUES: dict[str, dict] = {
     "study_gap": {
         "title": "Study gap to explain",
         "severity": "risk",
-        "triggers": _rx(r"(study|education)?\s*gap|\d+\s*(year|years|bochor|বছর)\w*\s*(er\s*)?gap|long\s*break|বিরতি"),
+        "triggers": _rx(r"(study\s*|education\s*)?\bgaps?\b|গ্যাপ|\d+\s*(year|years|bochor|বছর)\w*\s*(er\s*)?gap|long\s*break|বিরতি"),
         "summary": "There is a gap since the last qualification that the university and visa officer will ask about.",
         "check": ["How long the gap is and what the student did during it",
                   "The university's policy on gaps for this level",
@@ -293,7 +291,88 @@ NO_ENGLISH_RE = ISSUES["english_missing"]["triggers"]
 PASS_YEAR_RE = _rx(r"\b(hsc|ssc|a\s*level|bachelor'?s?|graduat\w*|pass(ed)?|এইচএসসি)\b\D{0,15}((?:19|20)\d{2})")
 GAP_YEARS_RE = _rx(r"(\d{1,2})\s*[- ]?\s*(?:year|years|yr|yrs|bochor|বছর)\w*\s*(?:er\s*)?(?:study\s*|education\s*)?gap|"
                    r"gap\s*(?:of\s*)?(\d{1,2})\s*(?:year|yr|bochor)")
-BANK_DAYS_RE = _rx(r"(\d{1,2})\s*(?:days?|din|দিন)\b")
+BANK_DAYS_RE = _rx(r"(\d{1,3})\s*(?:more\s*)?(?:days?|din|দিন)")
+
+# ---- the bank statement: read clause by clause, because "has completed 28 days" and "has not completed
+# 28 days" share every keyword. An unclear clause gives no status, so the counsellor is asked.
+_BN = "ঀ-৿"
+BANK_RE = _rx(r"bank\s*(er\s*)?(statement|balance|solvency)|in\s+(the\s+|his\s+|her\s+)?(bank|account)|"
+              r"(ব্যাংক|ব্যাঙ্ক)\S*\s*(স্টেটমেন্ট|সলভেন্সি)|funds?\b.{0,20}(held|deposited)|28\s*(days|din|দিন)")
+BANK_NEG_AFTER_RE = _rx(r"(" + BANK_RE.pattern + r").{0,40}?(\bnot\b|n't|\bnever\b|\b(nai|nei|hoy\s*ni|hoyni|ni|na)\b|"
+                        rf"হয়নি|হয়\s*নি|নেই|নাই|(?<![{_BN}])না(?![{_BN}]))")
+BANK_NEG_BEFORE_RE = _rx(r"(\bno|\bnot|n't|\bwithout|\bnever)\s+((a|an|the|his|her|their|any|yet|have|has|had|got|get|been|fully|"
+                         r"provided?|show|submit(ted)?|proper|valid|made|held|completed?|finish(ed)?)\s+){0,4}"
+                         r"(bank\s*(statement|balance|solvency)|ready|28|complete|mature)")
+BANK_LATER_RE = _rx(r"\bwill\b.{0,25}(ready|complet|matur|finish|28)|(ready|completed?|matured?|28\s*(days|din))\s*(hobe|soon|next|tomorrow|in\s+\d)|"
+                    r"(রেডি|সম্পূর্ণ|দিন)\s*হবে|\b(pending|incomplete|almost|nearly|yet\s+to|in\s+progress|being\s+prepared)\b|"
+                    r"\d+\s*more\s*(days|din)|(days|din|দিন)\s*(left|remaining|baki|বাকি)")
+BANK_READY_RE = _rx(r"\b(ready|completed?|done|matured?|prepared|fine|okay|ok|hoye\s*ge[cs]h?e|hoyeche|hoise)\b|রেডি|প্রস্তুত|সম্পূর্ণ|হয়েছে|হয়ে\s*গেছে")
+BANK_HELD_RE = _rx(r"\b(held|old|kept|been|purono|over|more\s+than)\b|পুরনো|পুরানো")
+BANK_RULE_RE = _rx(r"\b(needs?|requires?|required|requirement|must|should|ha(s|ve)\s+to|rule|minimum|lagbe|dorkar)\b|লাগবে|দরকার")
+UNSURE_RE = _rx(r"not\s+sure|unsure|(don'?t|doesn'?t|do\s+not|does\s+not)\s+know|\bjani\s*na|janina|জানি\s*না")
+QUESTION_RE = _rx(r"^\W*(is|are|does|do|did|has|have|can|could|should|will|would|when|what|how|which|why)\b|"
+                  r"\b(if|whether|jodi|kina)\b|যদি|কিনা|(\bki\b|কি).*\?\s*$")
+NOT_A_PROBLEM_RE = _rx(r"(\bno|\bnot|n't)\s+(an?\s+|the\s+|any\s+)?(problems?|issues?|required|needed|need|necessary)\b|"
+                       r"(study\s*)?\bgap\s*(nai|nei)\b|refus\w*\s*(hoy\s*)?(nai|nei|ni)\b")
+FUNDS_NOT_READY_RE = _rx(r"funds?\s*(are\s*|is\s*)?(not|isn'?t|aren'?t)\s*(ready|enough)")
+CLAUSE_SPLIT_RE = re.compile(r"[.!](?=\s|$)|[;,।\n]|(?<=\?)|\b(?:but|kintu)\b|কিন্তু", re.I)
+
+
+def _bank_clause(clause: str) -> tuple[str | None, int | None]:
+    if FUNDS_NOT_READY_RE.search(clause):
+        return "Not ready", None
+    if not BANK_RE.search(clause) or UNSURE_RE.search(clause):
+        return None, None
+    clause = NOT_A_PROBLEM_RE.sub(" ", clause)
+    hold = DEFAULTS["bank_hold_days"]
+    part = re.search(rf"(\d{{1,2}})\s*(?:days?\s*)?(?:/|of|out\s+of)\s*(?:the\s*)?{hold}\b", clause, re.I)
+    later = BANK_LATER_RE.search(clause)
+    days = min([int(d) for d in BANK_DAYS_RE.findall(clause)] + ([int(part.group(1))] if part else []), default=None)
+    if days is not None and days < hold:
+        return "Not ready", None if later else days
+    if BANK_NEG_AFTER_RE.search(clause) or BANK_NEG_BEFORE_RE.search(clause):
+        return "Not ready", None
+    if QUESTION_RE.search(clause):
+        return None, None
+    if later:
+        return "Not ready", None
+    if BANK_RULE_RE.search(clause):
+        return None, None
+    if BANK_READY_RE.search(clause) or (days is not None and BANK_HELD_RE.search(clause)):
+        return "Ready", None
+    return None, None
+
+
+def _bank_status(text: str) -> tuple[str | None, int | None]:
+    """("Ready" | "Not ready" | None, days held so far) from what the text says; any "not ready" wins."""
+    found: tuple[str | None, int | None] = (None, None)
+    for clause in CLAUSE_SPLIT_RE.split(text):
+        parts = [_bank_clause(c) for c in re.split(r"\band\b|\bar\b|এবং", clause, flags=re.I)]
+        parts = [p for p in parts if p[0]] or [_bank_clause(clause)]
+        for state, days in parts:
+            if state == "Not ready" and (found[0] != "Not ready" or found[1] is None):
+                found = (state, days)
+            elif state and found[0] is None:
+                found = (state, days)
+    return found
+
+
+# ---- "no study gap", "never been refused", "dependant nai": naming a problem to rule it out.
+CAN_BE_DENIED = ("study_gap", "visa_refusal", "dependants")
+DENIED_BEFORE_RE = _rx(r"(\bno|\bnot|n't|\bnever|\bwithout|\bzero)\s+((a|an|any|the|previous|prior|past|earlier|history\s+of|record\s+of|"
+                       r"been|had|have|has|got|ever|study|education|academic|long|major|significant|student|visa|uk|usa|us|canada|"
+                       r"australia|malaysia|wife|husband|spouse|partner|child|children|kids?|or)\s+)*$")
+DENIED_AFTER_RE = _rx(r"^\w*\s*((history|record|visa)\s*)?(o\s+)?(kokhono\s*)?((hoy|chilo|ache)\s*)?(nai|nei|ni|na|hoyni)\b|"
+                      rf"^[{_BN}]*\s*(কখনো\s*)?(নেই|নাই|হয়নি|হয়\s*নি)")
+
+
+def _named(issue: str, text: str) -> bool | None:
+    """True if the text says the student has this problem, False if it only rules it out, None if not named."""
+    hits = list(ISSUES[issue]["triggers"].finditer(text))
+    if not hits:
+        return None
+    return not all(DENIED_BEFORE_RE.search(text[:m.start()].rstrip() + " ") or DENIED_AFTER_RE.search(text[m.end():])
+                   for m in hits)
 AGE_RE = _rx(r"\b(\d{2})\s*(?:years?\s*old|yo\b|bochor\s*boy)")
 
 
@@ -326,6 +405,7 @@ def read_case(text: str, today: date | None = None) -> tuple[dict, set[str]]:
     """(profile updates, problem types mentioned) from a counsellor's message."""
     today = today or date.today()
     clean = unicodedata.normalize("NFC", text or "").translate(BN_DIGITS_TO_ASCII)
+    clean = clean.replace("’", "'")
     clean = NUMBER_WORD_RE.sub(lambda m: str(NUMBER_WORDS[m.group(1).lower()]), clean)  # "three-year" -> "3-year"
     updates, _ = extract(clean, None, today)
     for level, pattern in LEVEL_PATTERNS:
@@ -345,28 +425,36 @@ def read_case(text: str, today: date | None = None) -> tuple[dict, set[str]]:
     m = GAP_YEARS_RE.search(clean)
     if m:
         updates["gap_years"] = int(m.group(1) or m.group(2))
-    if ISSUES["visa_refusal"]["triggers"].search(clean):
-        updates["visa_refusal"] = True
+    elif _named("study_gap", clean) is False:
+        updates["gap_years"] = 0
+    refusal = _named("visa_refusal", clean)
+    if refusal is not None:
+        updates["visa_refusal"] = refusal
         destination, refused = _destination(clean)
         if refused:
-            updates["refusal_country"] = refused
+            if refusal:
+                updates["refusal_country"] = refused
             if destination:
                 updates["country"] = destination
             else:
                 updates.pop("country", None)
-    if ISSUES["dependants"]["triggers"].search(clean):
-        updates["dependants"] = True
-    if ISSUES["bank_not_ready"]["triggers"].search(clean):
-        updates["bank_status"] = "Not ready"
-        days = [int(d) for d in BANK_DAYS_RE.findall(clean) if int(d) != DEFAULTS["bank_hold_days"]]
-        if days:
-            updates["bank_days"] = days[0]
-    elif re.search(r"recent\s*(large\s*)?deposit|just\s*deposited", clean, re.I):
-        updates["bank_status"] = "Recent large deposit"
+    dependants = _named("dependants", clean)
+    if dependants is not None:
+        updates["dependants"] = dependants
+    bank, days = _bank_status(clean)
+    if bank != "Not ready" and re.search(r"(?<!no )recent\s*(large\s*)?deposit|just\s*deposited", clean, re.I):
+        bank = "Recent large deposit"
+    if bank:
+        updates["bank_status"] = bank
+    if days is not None:
+        updates["bank_days"] = days
     m = AGE_RE.search(clean)
     if m:
         updates["age"] = int(m.group(1))
-    mentioned = {key for key, issue in ISSUES.items() if issue["triggers"].search(clean)}
+    mentioned = {key for key, issue in ISSUES.items() if issue["triggers"] and issue["triggers"].search(clean)}
+    mentioned -= {key for key in CAN_BE_DENIED if _named(key, clean) is False}
+    if bank == "Not ready":
+        mentioned.add("bank_not_ready")
     return updates, mentioned
 
 
