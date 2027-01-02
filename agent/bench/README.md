@@ -65,3 +65,13 @@ A stopped run continues when started again with the same `--name`. Answers are s
 which is private because it contains case text; the report in `results_agent/` contains only totals.
 
 New tasks come from the team's Excel sheet: see `task_sheet.py`.
+
+## Changes made before the new tasks were written
+
+Recorded because SARP-Agent should not be tuned once the new tasks exist.
+
+- **Eligibility rules (shared by every agent with tools):** "has completed 28 days" and "bank statement ready" now
+  count as ready, "only 10 days old" as not ready, and "no study gap", "no visa refusal" or "no dependants" no longer
+  count as problems. "Singapore" no longer reads as a study gap. On the 24 old tasks only elig-08 changes:
+  Potentially eligible -> Likely eligible.
+- **SARP-Agent only:** its argument check accepts the Bengali spelling "রিসার্চ" for research.
