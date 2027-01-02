@@ -144,7 +144,7 @@ BAND_PATTERNS = {"Below 10k": r"(below|under|less than|<)\s*\$?\s*10\s*k|below 1
                  "10-15K": r"\$?10\s*k?\s*(-|–|to)\s*\$?15\s*k|10,?000\s*(-|–|to)\s*15,?000",
                  "16-20K": r"\$?16\s*k?\s*(-|–|to)\s*\$?20\s*k|16,?000\s*(-|–|to)\s*20,?000"}
 RESEARCH_RE = _rx(r"research|due diligence|shortlist|short-list|compared|explored|knows? (about|the|which|what)|"
-                  r"no idea|not sure|unsure|undecided|hasn'?t (decided|looked)|no research|গবেষণা|খোঁজ|"
+                  r"no idea|not sure|unsure|undecided|hasn'?t (decided|looked)|no research|গবেষণা|রিসার্চ|খোঁজ|"
                   r"jane na|janena|kichu jane")
 WORD_RE = re.compile(r"[a-zঀ-৿]{4,}", re.I)
 

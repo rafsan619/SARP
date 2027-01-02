@@ -314,6 +314,12 @@ class GroundingTest(unittest.TestCase):
     def test_values_from_the_counsellor_pass(self):
         self.assertEqual(ArgumentGrounder().check("predict_continuation", GOOD_ARGS, self.CASE), [])
 
+    def test_bengali_spelling_of_research_counts(self):
+        ctx = "CGPA 3.0 out of 4, UK, January 2027 ইনটেক, বাজেট 16-20K ডলার, রিসার্চ লেভেল Yes Medium"
+        args = {"gpa": 3.0, "gpa_scale": 4, "country": "UK", "budget_band": "16-20K", "due_diligence": "Yes Medium",
+                "intake": "2027-01"}
+        self.assertEqual(ArgumentGrounder().check("predict_continuation", args, ctx), [])
+
     def test_invented_values_are_blocked(self):
         """Seen with Gemma 3: GPA, budget and intake invented for 'Will my student continue in Canada?'."""
         ctx = "Will my student continue with their plan to study in Canada?"
